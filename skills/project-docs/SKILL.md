@@ -95,7 +95,7 @@ node <技能目录>/scripts/project-docs.mjs check <项目目录>
 （手写表格）
 ```
 
-带标记时，`check` 只校验布局里的目录都出现在这一节（缺的报 `doc-map-missing-dir`），不再逐字比较；`scaffold` 跳过这一节，除非 `--force-section`。没有标记时维持严格比较。
+带标记时，`check` 只校验布局里的目录都出现在这一节（缺的报 `doc-map-missing-dir`），不再逐字比较；`scaffold` 跳过这一节，除非 `--force-section`。没有标记时维持严格比较。目录名写成 `guide/`、`docs/guide` 或 `` `guide` `` 才算覆盖，裸词不算。
 
 ## 时间线
 

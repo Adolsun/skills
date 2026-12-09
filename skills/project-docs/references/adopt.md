@@ -28,11 +28,17 @@ inventory  →  docs/.migration-plan.json  →  apply --plan  →  extract
 [{ "from": "案件串联正确率-汇报.md", "to": "docs/design/案件串联正确率-汇报.md", "action": "move", "reason": "汇报材料含方案与口径" }]
 ```
 
-`from` 相对根，`to` 相对根；同一 `to` 出现两次即拒绝整个计划。
+`from` 相对根，`to` 相对根；同一 `to` 出现两次即拒绝整个计划。动作与 `to` 的对应关系：
+
+| action | `to` | 含义 |
+|---|---|---|
+| `move` | 必填 | 复制到 `to`，源文件归档 |
+| `copy` | 必填 | 复制到 `to`，源文件保留 |
+| `archive` | 禁止 | 不复制，源文件直接归档 |
 
 ### 3. apply
 
-- 校验：`from` 存在且是文件、`from` 不重复、`to` 不存在且不重复、路径不逃出根、`copy` 必须给 `to`；
+- 校验：`from` 存在且是文件、`from` 不重复、`to` 不存在且不重复、路径不逃出根，动作与 `to` 按上表校验；
 - 执行：复制 → 比对字节 → 源文件移入 `docs/archive/.migrated-<时间戳>/`（**不删除**）；
 - 记录：`docs/.migration-log.jsonl` 每条一行；`docs/.undo.ps1` 与 `docs/.undo.sh` 是逆序还原脚本（先看一眼再执行）；
 - 引用：计划里列出会受搬家影响的相对链接（引用方被搬、目标被搬，或两者都搬但相对路径变了；一起搬且相对路径不变的不报）；`--apply` 时写 `docs/.migration-refs.json`（`file:line`、旧引用、新相对路径，含空格/括号的新路径用 `<…>` 包起来）。**脚本不改链接**，改完用 `check` 复验；

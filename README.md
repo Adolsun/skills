@@ -13,7 +13,7 @@ npx skills add Adolsun/skills -g -y
 
 # 更新 / 锁版本
 npx skills update project-docs
-npx skills add Adolsun/skills@v1.4.0 --skill project-docs -g -y
+npx skills add Adolsun/skills@v1.4.1 --skill project-docs -g -y
 ```
 
 也可以手动克隆：

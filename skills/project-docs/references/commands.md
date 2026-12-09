@@ -19,7 +19,7 @@
 
 标题匹配会忽略编号（`## 1. 文档地图与按需取用` 也算文档地图），所以同时存在“文档地图”和“目录结构”两节时会报 `ambiguous-doc-map`；用 `--section "目录结构"` 指明要维护哪一节（按标题原文匹配，忽略编号与标点）。
 
-`AGENTS.md` 的文档地图也可以手写：在那一节里写 `<!-- project-docs:doc-map -->`，`check` 改为「每个布局目录都出现」的覆盖校验，`scaffold` 跳过、不要求 `--force-section`；没有标记时仍逐字比较生成表。
+`AGENTS.md` 的文档地图也可以手写：在那一节里写 `<!-- project-docs:doc-map -->`，`check` 改为「每个布局目录都出现」的覆盖校验，`scaffold` 跳过、不要求 `--force-section`；没有标记时仍逐字比较生成表。目录名请写成 `guide/`、`docs/guide` 或 `` `guide` ``，裸词（如表格里的 `| guide |`）不算覆盖。
 
 ## 链接与迁移引用
 

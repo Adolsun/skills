@@ -277,9 +277,18 @@ export function docMapMissingEntries(sectionText, root) {
     .map((entry) => entry.name)
 }
 
-/** A directory counts as mapped when written as `notes/`, `docs/notes` or `` `notes` ``. */
+/**
+ * A directory counts as mapped only in an explicit form: `notes/`, `docs/notes`
+ * or `` `notes` ``. Bare prose ("notes 与 status") and look-alikes such as
+ * `user-guide/` must not satisfy `guide/`.
+ */
 function mentionsDir(text, name) {
-  return text.includes(`${name}/`) || text.includes(`docs/${name}`) || text.includes(`\`${name}\``)
+  const escaped = escapeRegExp(name)
+  return (
+    new RegExp(`(?:^|[^\\w-])${escaped}/`, 'm').test(text) ||
+    new RegExp(`docs/${escaped}(?![\\w-])`, 'm').test(text) ||
+    new RegExp(`\`${escaped}\``, 'm').test(text)
+  )
 }
 
 const HEADING_NUMBER = /^\s*(?:\d{1,2}(?:[.．]\d{1,2})*[.．、)）]|[一二三四五六七八九十]+[、.．])\s*/

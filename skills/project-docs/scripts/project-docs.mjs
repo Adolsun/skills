@@ -34,6 +34,7 @@ import {
   findSectionByHeading,
   insertSection,
   mergeIndex,
+  NOTE_EXCLUDED,
   noteFiles,
   readLayout,
   readmeTemplate,
@@ -208,7 +209,7 @@ function checkCommand(project, args) {
     const notesDir = join(project.root, 'docs', 'notes')
     if (isDir(notesDir)) {
       const stray = listFiles(notesDir, { recursive: true, maxDepth: 2 }).filter(
-        (file) => file.name.endsWith('.md') && file.name.toLowerCase() !== 'timeline.md',
+        (file) => file.name.endsWith('.md') && !NOTE_EXCLUDED.has(file.name.toLowerCase()),
       )
       if (stray.length) push(level, 'notes-skipped-but-present', `布局跳过 notes，但 docs/notes/ 里还有 ${stray.length} 篇 Markdown；删掉或去掉 skip`)
     }
@@ -720,7 +721,9 @@ function applyCommand(project, args) {
       targets.add(to)
     }
     if (!['move', 'copy', 'archive'].includes(item.action)) errors.push(`#${index} 未知动作：${item.action}`)
+    if (item.action === 'move' && !to) errors.push(`#${index} move 必须指定 to`)
     if (item.action === 'copy' && !to) errors.push(`#${index} copy 必须指定 to`)
+    if (item.action === 'archive' && to) errors.push(`#${index} archive 不能指定 to（源文件进 docs/archive/）`)
     return { index, action: item.action, from, to, reason: item.reason ?? '' }
   })
 

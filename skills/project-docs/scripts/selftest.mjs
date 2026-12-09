@@ -169,6 +169,9 @@ test('marked hand-written doc map skips exact comparison', () => {
   assert.match(scaffold.stdout, /带手写标记，跳过/)
   write(root, 'AGENTS.md', map(all.filter((row) => row !== 'archive/')))
   assert.ok(codes(checkJson(root).report).includes('doc-map-missing-dir'))
+  write(root, 'AGENTS.md', `${map(all.filter((row) => row !== 'guide/'))}\nuser-guide/ 是另一份文档\n`)
+  const lookalike = checkJson(root).report
+  assert.ok(lookalike.issues.some((issue) => issue.code === 'doc-map-missing-dir' && issue.message.includes('guide')))
   write(root, 'AGENTS.md', '# A\n\n## 文档地图\n\n<!-- project-docs:doc-map -->\n\n其余说明见 notes 与 status\n')
   assert.ok(codes(checkJson(root).report).includes('doc-map-missing-dir'))
 })
@@ -224,7 +227,12 @@ test('skipping notes also skips the timeline', () => {
   write(root, 'docs/notes/timeline.md', '# 时间线\n')
   assert.ok(codes(checkJson(root).report).includes('timeline-orphaned'))
   write(root, 'docs/notes/2026-01-01-old.md', '# old\n')
-  assert.ok(codes(checkJson(root).report).includes('notes-skipped-but-present'))
+  write(root, 'docs/notes/README.md', '# notes\n')
+  write(root, 'docs/notes/phases.md', '# phases\n')
+  const present = checkJson(root).report
+  const warning = present.issues.find((issue) => issue.code === 'notes-skipped-but-present')
+  assert.ok(warning, JSON.stringify(present.issues))
+  assert.match(warning.message, /1 篇/)
 })
 
 test('inventory/classify follows the layout mapping', () => {
@@ -357,6 +365,16 @@ test('apply rejects bad plans before touching anything', () => {
   const copy = run('apply', root)
   assert.equal(copy.status, 1)
   assert.match(copy.stderr, /copy 必须指定 to/)
+
+  write(root, 'docs/.migration-plan.json', JSON.stringify([{ from: 'docs/a.md', action: 'move' }]))
+  const move = run('apply', root)
+  assert.equal(move.status, 1)
+  assert.match(move.stderr, /move 必须指定 to/)
+
+  write(root, 'docs/.migration-plan.json', JSON.stringify([{ from: 'docs/a.md', to: 'docs/design/a.md', action: 'archive' }]))
+  const archive = run('apply', root)
+  assert.equal(archive.status, 1)
+  assert.match(archive.stderr, /archive 不能指定 to/)
   assert.ok(existsSync(join(root, 'docs/a.md')))
 })
 
@@ -380,7 +398,7 @@ test('apply reports links inside a copied file', () => {
 test('apply angle-brackets spaced targets', () => {
   const root = tempRepo('apply-space')
   run('scaffold', root, '--apply')
-  write(root, 'docs/a.md', '[x](<my file.md>)\n')
+  write(root, 'docs/a.md', '[x](<my file.md#sec>)\n')
   write(root, 'docs/my file.md', '# spaced\n')
   write(root, 'docs/.migration-plan.json', JSON.stringify([
     { from: 'docs/a.md', to: 'docs/new/a.md', action: 'move', reason: '空格' },
@@ -388,7 +406,7 @@ test('apply angle-brackets spaced targets', () => {
   const result = run('apply', root, '--apply', '--allow-dirty')
   assert.equal(result.status, 0, result.stderr)
   const refs = JSON.parse(read(root, 'docs/.migration-refs.json'))
-  assert.equal(refs.references[0].expected, '<../my file.md>')
+  assert.equal(refs.references[0].expected, '<../my file.md#sec>')
 })
 
 test('apply --json reports completion after execution', () => {

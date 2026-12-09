@@ -98,7 +98,8 @@ export function affectedReferences(files, { fileMoves = [], targetMoves = [] } =
         target: link.raw,
         from: oldTarget,
         to: newTarget,
-        expected: after === null ? null : `${needsAngle(after) ? `<${after}>` : after}${suffix}`,
+        // An angle-bracket destination contains the fragment/query too: <a b.md#sec>.
+        expected: after === null ? null : needsAngle(after) ? `<${after}${suffix}>` : `${after}${suffix}`,
         archived: Boolean(targetMove && !targetMove.to),
       })
     }
