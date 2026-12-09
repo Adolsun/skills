@@ -1,26 +1,46 @@
-﻿# project-docs
+# skills
 
-给项目搭一套能被任何 agent 读懂的文档骨架：根 `AGENTS.md`、`README.md`、`docs/` 按作用类型分区，外加一条从笔记 frontmatter 派生的时间线。用于两个时刻——**新项目从零建骨架**、**接手老项目把散落的文档归一**。
-
-A project-documentation scaffold for coding agents: one `AGENTS.md`, one `README.md`, a typed `docs/` tree, and a timeline derived from note frontmatter. Scaffold a new project, or normalize an existing one whose docs are scattered and whose memory lives in a product-private directory (e.g. WorkBuddy's `.workbuddy/memory/`).
+个人用的 agent skills 集合，按 [Agent Skills](https://www.skills.sh/) 规范组织：每个技能一个目录，入口是 `skills/<name>/SKILL.md`。新增技能直接放进来即可被 `npx skills add` 识别。
 
 ## 安装
 
 ```sh
-# 从 GitHub 安装（推荐）
-npx skills add Adolsun/project-docs -g -y
+# 只装其中一个
+npx skills add Adolsun/skills --skill project-docs -g -y
 
-# 手动安装
-git clone https://github.com/Adolsun/project-docs ~/.agents/skills/project-docs
+# 装全部
+npx skills add Adolsun/skills -g -y
+
+# 更新 / 锁版本
+npx skills update project-docs
+npx skills add Adolsun/skills@v1.1.0 --skill project-docs -g -y
 ```
 
-装完确认 DSH / Claude Code 能看到它：
+也可以手动克隆：
+
+```sh
+git clone https://github.com/Adolsun/skills ~/.agents/skills
+```
+
+装完确认 DSH / Claude Code 能看到：
 
 ```powershell
 Test-Path ~\.agents\skills\project-docs   # True
 ```
 
-也可以用 `--skill project-docs` 装到指定 agent，或 `npx skills update project-docs` 更新。
+## 包含的技能
+
+| 技能 | 作用 |
+|---|---|
+| [`project-docs`](skills/project-docs/SKILL.md) | 给项目搭文档骨架：`AGENTS.md` + 类型化 `docs/` + 时间线；接手老项目时把散落文档与 `.workbuddy` 私有记忆归一 |
+
+---
+
+# project-docs
+
+给项目搭一套能被任何 agent 读懂的文档骨架：根 `AGENTS.md`、`README.md`、`docs/` 按作用类型分区，外加一条从笔记 frontmatter 派生的时间线。用于两个时刻——**新项目从零建骨架**、**接手老项目把散落的文档归一**。
+
+A project-documentation scaffold for coding agents: one `AGENTS.md`, one `README.md`, a typed `docs/` tree, and a timeline derived from note frontmatter. Scaffold a new project, or normalize an existing one whose docs are scattered and whose memory lives in a product-private directory (e.g. WorkBuddy's `.workbuddy/memory/`).
 
 ## 用起来
 
@@ -47,7 +67,7 @@ node scripts/project-docs.mjs extract <项目目录> --from-children --apply
 node scripts/project-docs.mjs index  <项目目录> --apply
 ```
 
-完整命令与参数见 [`references/commands.md`](references/commands.md)。
+完整命令与参数见 [`references/commands.md`](skills/project-docs/references/commands.md)。
 
 ## 它建出什么
 
@@ -85,15 +105,16 @@ node scripts/project-docs.mjs index  <项目目录> --apply
 ## 要求
 
 - Node.js ≥ 18，零第三方依赖；
-- Windows / macOS / Linux 均可（脚本按平台无关写法，迁移回滚脚本生成 `.undo.ps1`）。
+- Windows / macOS / Linux 均可（迁移回滚脚本生成 `.undo.ps1`）。
 
-## 目录
+## 仓库结构
 
 ```
-SKILL.md              技能入口（frontmatter + 何时用 + 铁律）
-references/           目录准入、部署校验、接手流程、命令参考
-scripts/project-docs.mjs      单入口，六个子命令
-scripts/lib/          根类型、文档生成、时间线、通用工具
+skills/project-docs/
+  SKILL.md              技能入口（frontmatter + 何时用 + 铁律）
+  references/           目录准入、部署校验、接手流程、命令参考
+  scripts/project-docs.mjs      单入口，六个子命令
+  scripts/lib/          根类型、文档生成、时间线、通用工具
 ```
 
 ## License
