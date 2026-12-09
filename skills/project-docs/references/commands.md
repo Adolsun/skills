@@ -6,7 +6,7 @@
 
 | 命令 | 作用 | 主要参数 |
 |---|---|---|
-| `check` | 结构、漂移、note 日期、时间线、相对链接、`.gitignore` 覆盖、跨仓 CI 校验 | `--strict`（漂移、缺日期、坏链接升为 error）、`--no-links`（跳过链接校验）、`--section "<标题>"`（多候选时指定）、`--tracked`（查被跟踪文件）、`--new-repo`／`--scratch`、`--json` |
+| `check` | 结构、漂移、note 日期、时间线、相对链接、`.gitignore` 覆盖、跨仓 CI 校验 | `--strict`（漂移、缺日期、坏链接升为 error）、`--no-links`（跳过链接校验）、`--links-all`（扫全部 Markdown）、`--section "<标题>"`（多候选时指定）、`--tracked`（查被跟踪文件）、`--new-repo`／`--scratch`、`--json` |
 | `scaffold` | 建目录、`AGENTS.md`、README 骨架、`.gitignore`、索引 | `--apply`、`--no-docs`（scratch 轻量）、`--section "<标题>"`、`--force-section`、`--force-index`、`--new-repo`／`--scratch`、`--json` |
 | `inventory` | 盘点 + 分类候选 | `--new-repo`／`--scratch`、`--json` |
 | `apply` | 执行迁移计划 | `--plan <file>`、`--apply`、`--allow-dirty`、`--json` |
@@ -23,7 +23,9 @@
 
 ## 链接与迁移引用
 
-`check` 默认检查根目录与 `docs/` 下的相对链接与图片（跳过外链、锚点、代码块、`docs/archive/`）：坏链是 warning，`--strict` 下是 error。`apply` 不修改链接，只列出**受搬家影响**的引用——引用方被搬、目标被搬，或两者都搬但相对位置变了；两边一起搬、相对路径不变的不报。`--apply` 时写 `docs/.migration-refs.json`（`file:line`、旧目标、新相对路径），同时打印保留 git 历史时可改用的 `git mv` 命令。
+`check` 默认检查根目录、`docs/` 与各子目录的 `README.md`（跳过外链、锚点、代码块、`docs/archive/`、隐藏目录与构建产物）：坏链是 warning，`--strict` 下是 error。`--links-all` 扩大到仓内全部 Markdown（仍跳过隐藏目录、构建产物与内嵌仓库）。`apply` 不修改链接，只列出**受搬家影响**的引用——引用方被搬、目标被搬，或两者都搬但相对位置变了；两边一起搬、相对路径不变的不报。`--apply` 时写 `docs/.migration-refs.json`（`file:line`、旧目标、新相对路径），同时打印保留 git 历史时可改用的 `git mv` 命令。
+
+含空格或括号的新相对路径在 `应改为` 里用 `<…>` 包起来（如 `<new/a b.md>`），照抄即可用；比较仍按解码后的路径。`apply` 的计划校验会拒绝：`from` 不是文件、`from` 重复、`copy` 未指定 `to`、`to` 已存在或越界——dry-run 阶段就会打回，不会半执行。
 
 ## 布局声明
 

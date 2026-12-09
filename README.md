@@ -13,7 +13,7 @@ npx skills add Adolsun/skills -g -y
 
 # 更新 / 锁版本
 npx skills update project-docs
-npx skills add Adolsun/skills@v1.3.0 --skill project-docs -g -y
+npx skills add Adolsun/skills@v1.4.0 --skill project-docs -g -y
 ```
 
 也可以手动克隆：
@@ -97,7 +97,7 @@ node scripts/project-docs.mjs index  <项目目录> --apply
 
 ## 体检与布局
 
-`check` 除结构与时间线外，还校验根目录与 `docs/` 下的相对链接和图片（外链、锚点、代码块、`docs/archive/` 除外）；`--strict` 把漂移、缺日期、坏链接升为 error。要搬文件时用 `inventory` + `apply`：`apply` 会列出受影响的引用，`--apply` 时写 `docs/.migration-refs.json`，并生成 `.undo.ps1` 与 `.undo.sh`。它不修改链接，也不跑 git。
+`check` 除结构与时间线外，还校验根目录、`docs/` 与各子目录 `README.md` 的相对链接和图片（外链、锚点、代码块、`docs/archive/` 除外；`--links-all` 扫全部 Markdown）；`--strict` 把漂移、缺日期、坏链接升为 error。要搬文件时用 `inventory` + `apply`：`apply` 会列出受影响的引用，`--apply` 时写 `docs/.migration-refs.json`，并生成 `.undo.ps1` 与 `.undo.sh`。计划在 dry-run 阶段就会拒绝目录、重复 `from`、缺 `to` 的 `copy`。它不修改链接，也不跑 git。
 
 已有仓库不想改目录名时，写 `docs/.docs-layout.json`：
 

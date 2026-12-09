@@ -71,38 +71,43 @@ export function brokenLinks(files) {
 
 /**
  * Links whose relative target changes because the containing file, the linked
- * file, or both move. Only a genuinely different relative path is reported, so
- * moving a directory together stays quiet; `to: null` means the target is archived.
+ * file, or both move. `fileMoves` covers files that appear at a new path (move
+ * and copy); `targetMoves` only the ones that disappear from the old path.
+ * Only a genuinely different relative path is reported; `to: null` means archived.
  */
-export function affectedReferences(files, moves) {
-  const byOld = new Map(moves.map((move) => [resolve(move.from), move]))
+export function affectedReferences(files, { fileMoves = [], targetMoves = [] } = {}) {
+  const filesByOld = new Map(fileMoves.filter((move) => move.to).map((move) => [resolve(move.from), move]))
+  const targetsByOld = new Map(targetMoves.map((move) => [resolve(move.from), move]))
   const hits = []
   for (const file of files) {
-    const fileMove = byOld.get(resolve(file.path))
-    if (fileMove && !fileMove.to) continue
+    const fileMove = filesByOld.get(resolve(file.path))
     const text = readText(file.path) ?? ''
     for (const link of markdownLinks(file.path, text)) {
       const oldTarget = resolve(dirname(file.path), link.path)
-      const targetMove = byOld.get(oldTarget)
+      const targetMove = targetsByOld.get(oldTarget)
       if (!fileMove && !targetMove) continue
       const newFile = fileMove?.to ?? file.path
       const newTarget = targetMove ? targetMove.to : oldTarget
+      const before = toPosix(relative(dirname(file.path), oldTarget))
+      const after = newTarget ? toPosix(relative(dirname(newFile), newTarget)) : null
+      if (before === after) continue
       const suffix = linkSuffix(link.raw)
-      const before = `${toPosix(relative(dirname(file.path), oldTarget))}${suffix}`
-      const expected = newTarget ? `${toPosix(relative(dirname(newFile), newTarget))}${suffix}` : null
-      if (before === expected) continue
       hits.push({
         file,
         line: link.line,
         target: link.raw,
         from: oldTarget,
         to: newTarget,
-        expected,
+        expected: after === null ? null : `${needsAngle(after) ? `<${after}>` : after}${suffix}`,
         archived: Boolean(targetMove && !targetMove.to),
       })
     }
   }
   return hits
+}
+
+function needsAngle(value) {
+  return /[\s()<>]/.test(value)
 }
 
 function linkSuffix(raw) {

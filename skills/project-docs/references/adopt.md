@@ -32,10 +32,10 @@ inventory  →  docs/.migration-plan.json  →  apply --plan  →  extract
 
 ### 3. apply
 
-- 校验：`from` 存在、`to` 不存在、路径不逃出根、无重复目标；
+- 校验：`from` 存在且是文件、`from` 不重复、`to` 不存在且不重复、路径不逃出根、`copy` 必须给 `to`；
 - 执行：复制 → 比对字节 → 源文件移入 `docs/archive/.migrated-<时间戳>/`（**不删除**）；
 - 记录：`docs/.migration-log.jsonl` 每条一行；`docs/.undo.ps1` 与 `docs/.undo.sh` 是逆序还原脚本（先看一眼再执行）；
-- 引用：计划里列出会受搬家影响的相对链接（引用方被搬、目标被搬，或两者都搬但相对路径变了；一起搬且相对路径不变的不报）；`--apply` 时写 `docs/.migration-refs.json`（`file:line`、旧引用、新相对路径）。**脚本不改链接**，改完用 `check` 复验；
+- 引用：计划里列出会受搬家影响的相对链接（引用方被搬、目标被搬，或两者都搬但相对路径变了；一起搬且相对路径不变的不报）；`--apply` 时写 `docs/.migration-refs.json`（`file:line`、旧引用、新相对路径，含空格/括号的新路径用 `<…>` 包起来）。**脚本不改链接**，改完用 `check` 复验；
 - git 历史：`apply` 是复制 + 归档，不跑 git。要保留 `git log --follow` 就按计划里打印的 `git mv` 手工搬，二者择一；
 - 拒绝条件：git 仓库工作区不干净（先提交或 `--allow-dirty`）；非 git 根必须 `--allow-dirty`；
 - 失败：立即停止、保留现场、不自动回滚。

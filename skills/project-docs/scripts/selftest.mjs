@@ -169,6 +169,8 @@ test('marked hand-written doc map skips exact comparison', () => {
   assert.match(scaffold.stdout, /带手写标记，跳过/)
   write(root, 'AGENTS.md', map(all.filter((row) => row !== 'archive/')))
   assert.ok(codes(checkJson(root).report).includes('doc-map-missing-dir'))
+  write(root, 'AGENTS.md', '# A\n\n## 文档地图\n\n<!-- project-docs:doc-map -->\n\n其余说明见 notes 与 status\n')
+  assert.ok(codes(checkJson(root).report).includes('doc-map-missing-dir'))
 })
 
 // --- layout ----------------------------------------------------------------
@@ -221,6 +223,8 @@ test('skipping notes also skips the timeline', () => {
   assert.ok(!existsSync(join(root, 'docs/notes/timeline.md')))
   write(root, 'docs/notes/timeline.md', '# 时间线\n')
   assert.ok(codes(checkJson(root).report).includes('timeline-orphaned'))
+  write(root, 'docs/notes/2026-01-01-old.md', '# old\n')
+  assert.ok(codes(checkJson(root).report).includes('notes-skipped-but-present'))
 })
 
 test('inventory/classify follows the layout mapping', () => {
@@ -259,6 +263,21 @@ test('broken relative links are reported and can be disabled', () => {
   assert.equal(disabled.report.issues.filter((issue) => issue.code === 'broken-link').length, 0)
   const strict = run('check', root, '--strict', '--json')
   assert.equal(strict.status, 1)
+})
+
+test('link scope covers subdirectory READMEs and --links-all', () => {
+  const root = tempRepo('links-scope')
+  run('scaffold', root, '--apply')
+  write(root, 'agent/README.md', '[x](missing.md)\n')
+  write(root, 'packages/app/doc.md', '[x](missing.md)\n')
+  write(root, 'node_modules/pkg/README.md', '[x](missing.md)\n')
+  const byDefault = checkJson(root).report
+  assert.ok(byDefault.issues.some((issue) => issue.code === 'broken-link' && issue.message.includes('agent/README.md')))
+  assert.ok(!byDefault.issues.some((issue) => issue.code === 'broken-link' && issue.message.includes('packages/app/doc.md')))
+  assert.ok(!byDefault.issues.some((issue) => issue.code === 'broken-link' && issue.message.includes('node_modules')))
+  const all = checkJson(root, '--links-all').report
+  assert.ok(all.issues.some((issue) => issue.code === 'broken-link' && issue.message.includes('packages/app/doc.md')))
+  assert.ok(!all.issues.some((issue) => issue.code === 'broken-link' && issue.message.includes('node_modules')))
 })
 
 // --- apply -----------------------------------------------------------------
@@ -312,6 +331,87 @@ test('apply stays quiet when a directory moves together', () => {
   assert.equal(result.status, 0, result.stderr)
   const refs = JSON.parse(read(root, 'docs/.migration-refs.json'))
   assert.deepEqual(refs.references, [])
+})
+
+test('apply rejects bad plans before touching anything', () => {
+  const root = tempRepo('apply-bad-plan')
+  run('scaffold', root, '--apply')
+  mkdirSync(join(root, 'docs/folder'), { recursive: true })
+  write(root, 'docs/folder/x.md', '# x\n')
+  write(root, 'docs/a.md', '# a\n')
+
+  write(root, 'docs/.migration-plan.json', JSON.stringify([{ from: 'docs/folder', to: 'docs/design/folder', action: 'move' }]))
+  const directory = run('apply', root)
+  assert.equal(directory.status, 1)
+  assert.match(directory.stderr, /from 不是文件/)
+
+  write(root, 'docs/.migration-plan.json', JSON.stringify([
+    { from: 'docs/a.md', to: 'docs/design/a.md', action: 'move' },
+    { from: 'docs/a.md', to: 'docs/guide/a.md', action: 'move' },
+  ]))
+  const duplicate = run('apply', root)
+  assert.equal(duplicate.status, 1)
+  assert.match(duplicate.stderr, /from 重复/)
+
+  write(root, 'docs/.migration-plan.json', JSON.stringify([{ from: 'docs/a.md', action: 'copy' }]))
+  const copy = run('apply', root)
+  assert.equal(copy.status, 1)
+  assert.match(copy.stderr, /copy 必须指定 to/)
+  assert.ok(existsSync(join(root, 'docs/a.md')))
+})
+
+test('apply reports links inside a copied file', () => {
+  const root = tempRepo('apply-copy')
+  run('scaffold', root, '--apply')
+  write(root, 'docs/index.md', '[b](b.md)\n')
+  write(root, 'docs/b.md', '# b\n')
+  write(root, 'docs/.migration-plan.json', JSON.stringify([
+    { from: 'docs/index.md', to: 'docs/sub/index.md', action: 'copy', reason: '副本' },
+  ]))
+  const result = run('apply', root, '--apply', '--allow-dirty')
+  assert.equal(result.status, 0, result.stderr)
+  assert.ok(existsSync(join(root, 'docs/index.md')))
+  const refs = JSON.parse(read(root, 'docs/.migration-refs.json'))
+  assert.equal(refs.references.length, 1)
+  assert.equal(refs.references[0].file, 'docs/sub/index.md')
+  assert.equal(refs.references[0].expected, '../b.md')
+})
+
+test('apply angle-brackets spaced targets', () => {
+  const root = tempRepo('apply-space')
+  run('scaffold', root, '--apply')
+  write(root, 'docs/a.md', '[x](<my file.md>)\n')
+  write(root, 'docs/my file.md', '# spaced\n')
+  write(root, 'docs/.migration-plan.json', JSON.stringify([
+    { from: 'docs/a.md', to: 'docs/new/a.md', action: 'move', reason: '空格' },
+  ]))
+  const result = run('apply', root, '--apply', '--allow-dirty')
+  assert.equal(result.status, 0, result.stderr)
+  const refs = JSON.parse(read(root, 'docs/.migration-refs.json'))
+  assert.equal(refs.references[0].expected, '<../my file.md>')
+})
+
+test('apply --json reports completion after execution', () => {
+  const root = tempRepo('apply-json')
+  run('scaffold', root, '--apply')
+  write(root, 'old.md', '# old\n')
+  write(root, 'docs/.migration-plan.json', JSON.stringify([{ from: 'old.md', to: 'docs/design/old.md', action: 'move' }]))
+  const result = run('apply', root, '--apply', '--allow-dirty', '--json')
+  assert.equal(result.status, 0, result.stderr)
+  const report = JSON.parse(result.stdout)
+  assert.equal(report.applied, true)
+  assert.equal(report.completed, 1)
+  assert.ok(existsSync(join(root, 'docs/design/old.md')))
+})
+
+test('extract suggestions follow the layout', () => {
+  const root = tempRepo('extract-layout')
+  write(root, 'README.md', '# x\n')
+  write(root, 'docs/.docs-layout.json', JSON.stringify({ version: 1, roles: { conventions: 'knowledge-base' } }))
+  write(root, '.workbuddy/memory/team.md', `命名规范、提交规范、编码风格、评审流程。${'补充说明。'.repeat(30)}\n`)
+  const result = run('extract', root, '--apply')
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(read(root, 'docs/.extract-todo.md'), /docs\/knowledge-base\//)
 })
 
 // --- summary ---------------------------------------------------------------

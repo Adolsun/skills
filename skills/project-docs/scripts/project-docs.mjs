@@ -6,7 +6,9 @@ import {
   exists,
   ensureDir,
   isDir,
+  isFile,
   iso,
+  listEntries,
   listFiles,
   loadJson,
   normalizeMarkdown,
@@ -42,7 +44,7 @@ import {
   resolveDocDirs,
   scratchTemplate,
   SECTION_NAMES,
-  suggestDir,
+  suggestDocDir,
   timelinePath,
 } from './lib/docs.mjs'
 import { affectedReferences, brokenLinks } from './lib/links.mjs'
@@ -64,6 +66,7 @@ const BOOLEAN_FLAGS = [
   'apply',
   'no-docs',
   'no-links',
+  'links-all',
   'force-index',
   'force-section',
   'strict',
@@ -79,7 +82,7 @@ const BOOLEAN_FLAGS = [
 function usage() {
   return `project-docs — 项目文档骨架
 
-  node scripts/project-docs.mjs check <dir> [--strict] [--tracked] [--no-links] [--section "<标题>"] [--new-repo|--scratch] [--json]
+  node scripts/project-docs.mjs check <dir> [--strict] [--tracked] [--no-links] [--links-all] [--section "<标题>"] [--new-repo|--scratch] [--json]
   node scripts/project-docs.mjs scaffold <dir> [--apply] [--no-docs] [--section "<标题>"] [--force-section] [--force-index] [--new-repo|--scratch] [--json]
   node scripts/project-docs.mjs inventory <dir> [--new-repo|--scratch] [--json]
   node scripts/project-docs.mjs apply <dir> --plan <file> [--apply] [--allow-dirty] [--json]
@@ -195,9 +198,20 @@ function checkCommand(project, args) {
     }
   }
 
-  if (!layout.skip.includes('notes')) checkTimeline(project, args, push)
-  else if (exists(timelinePath(project.root))) {
-    push('warning', 'timeline-orphaned', '布局声明跳过了 notes，但 docs/notes/timeline.md 仍存在；删掉它或去掉 skip')
+  if (!layout.skip.includes('notes')) {
+    checkTimeline(project, args, push)
+  } else {
+    const level = args.strict ? 'error' : 'warning'
+    if (exists(timelinePath(project.root))) {
+      push(level, 'timeline-orphaned', '布局声明跳过了 notes，但 docs/notes/timeline.md 仍存在；删掉它或去掉 skip')
+    }
+    const notesDir = join(project.root, 'docs', 'notes')
+    if (isDir(notesDir)) {
+      const stray = listFiles(notesDir, { recursive: true, maxDepth: 2 }).filter(
+        (file) => file.name.endsWith('.md') && file.name.toLowerCase() !== 'timeline.md',
+      )
+      if (stray.length) push(level, 'notes-skipped-but-present', `布局跳过 notes，但 docs/notes/ 里还有 ${stray.length} 篇 Markdown；删掉或去掉 skip`)
+    }
   }
   if (!args['no-links']) checkLinks(project, args, push)
 
@@ -277,13 +291,22 @@ function checkTimeline(project, args, push) {
   }
 }
 
-/** Root Markdown plus docs/, minus hidden trees and docs/archive (old links rot by design). */
-function markdownFilesForLinks(root) {
+const LINK_SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'target', 'vendor', 'coverage', 'out', 'bin', 'obj', '.venv', 'venv', '__pycache__'])
+
+/**
+ * Root Markdown, docs/ (minus archive), and every subdirectory README — the
+ * places that commonly link back into docs. `all` widens it to every Markdown
+ * file. Hidden trees, build output and embedded repositories are never scanned.
+ */
+function markdownFilesForLinks(root, { all = false, embedded = [] } = {}) {
   const files = []
+  const seen = new Set()
   const add = (path) => {
     const rel = relPosix(root, path)
     if (rel.split('/').some((part) => part.startsWith('.'))) return
     if (rel.startsWith('docs/archive/')) return
+    if (seen.has(rel)) return
+    seen.add(rel)
     files.push({ path, rel })
   }
   for (const file of listFiles(root)) if (file.name.endsWith('.md')) add(file.path)
@@ -293,12 +316,29 @@ function markdownFilesForLinks(root) {
       if (file.name.endsWith('.md')) add(file.path)
     }
   }
+  const walk = (dir, depth) => {
+    for (const entry of listEntries(dir)) {
+      if (entry.isDirectory()) {
+        if (entry.name.startsWith('.') || LINK_SKIP_DIRS.has(entry.name)) continue
+        if (depth === 0 && embedded.includes(entry.name)) continue
+        if (depth === 0 && entry.name === 'docs' && !all) continue
+        walk(join(dir, entry.name), depth + 1)
+      } else if (entry.name.endsWith('.md')) {
+        if (all || entry.name.toLowerCase() === 'readme.md') add(join(dir, entry.name))
+      }
+    }
+  }
+  walk(root, 0)
   return files
 }
 
 /** Relative links are exactly what a docs reorganization breaks, so lint them by default. */
 function checkLinks(project, args, push) {
-  for (const link of brokenLinks(markdownFilesForLinks(project.root))) {
+  const files = markdownFilesForLinks(project.root, {
+    all: Boolean(args['links-all']),
+    embedded: project.embedded.map((repo) => repo.name),
+  })
+  for (const link of brokenLinks(files)) {
     push(args.strict ? 'error' : 'warning', 'broken-link', `${link.file.rel}:${link.line} 相对链接不存在：${link.raw}`)
   }
 }
@@ -664,16 +704,23 @@ function applyCommand(project, args) {
 
   const errors = []
   const targets = new Set()
+  const sources = new Set()
   const normalized = plan.map((item, index) => {
     const from = assertInsideSafe(project.root, item.from, errors, index, 'from')
     const to = item.to ? assertInsideSafe(project.root, item.to, errors, index, 'to') : null
     if (!from || !exists(from)) errors.push(`#${index} from 不存在：${item.from}`)
+    else if (!isFile(from)) errors.push(`#${index} from 不是文件：${item.from}`)
+    if (from) {
+      if (sources.has(from)) errors.push(`#${index} from 重复：${item.from}`)
+      sources.add(from)
+    }
     if (to && exists(to)) errors.push(`#${index} to 已存在：${item.to}`)
     if (to) {
       if (targets.has(to)) errors.push(`#${index} 目标重复：${item.to}`)
       targets.add(to)
     }
     if (!['move', 'copy', 'archive'].includes(item.action)) errors.push(`#${index} 未知动作：${item.action}`)
+    if (item.action === 'copy' && !to) errors.push(`#${index} copy 必须指定 to`)
     return { index, action: item.action, from, to, reason: item.reason ?? '' }
   })
 
@@ -699,8 +746,10 @@ function applyCommand(project, args) {
   // Links are the first thing a reorganization breaks. Report them (never rewrite):
   // the migration plan is allowed to be wrong about prose, not to silently rot it.
   const remap = new Map(normalized.filter((item) => item.to).map((item) => [item.from, item.to]))
-  const removed = normalized.filter((item) => item.action !== 'copy')
-  const references = affectedReferences(markdownFilesForLinks(project.root), removed)
+  const fileMoves = normalized.filter((item) => item.to)
+  const targetMoves = normalized.filter((item) => item.action !== 'copy')
+  const linkFiles = markdownFilesForLinks(project.root, { all: true, embedded: project.embedded.map((repo) => repo.name) })
+  const references = affectedReferences(linkFiles, { fileMoves, targetMoves })
     .map((reference) => ({
       file: relPosix(project.root, remap.get(reference.file.path) ?? reference.file.path),
       line: reference.line,
@@ -712,47 +761,38 @@ function applyCommand(project, args) {
     }))
     .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)
   const gitHints = git
-    ? removed.filter((item) => item.to).map((item) => `git mv -- "${relPosix(project.root, item.from)}" "${relPosix(project.root, item.to)}"`)
+    ? targetMoves.filter((item) => item.to).map((item) => `git mv -- "${relPosix(project.root, item.from)}" "${relPosix(project.root, item.to)}"`)
     : []
 
-  if (args.json) {
+  const planRows = normalized.map((item) => ({ action: item.action, from: relPosix(project.root, item.from), to: item.to ? relPosix(project.root, item.to) : null }))
+  const emitJson = (applied, completed, extra = {}) =>
     emit(
       JSON.stringify(
-        {
-          command: 'apply',
-          root: project.root,
-          type: project.type,
-          reason: project.reason,
-          applied: Boolean(args.apply),
-          plan: normalized.map((item) => ({ action: item.action, from: relPosix(project.root, item.from), to: item.to ? relPosix(project.root, item.to) : null })),
-          gitMoveHints: gitHints,
-          references,
-        },
+        { command: 'apply', root: project.root, type: project.type, reason: project.reason, applied, completed, plan: planRows, gitMoveHints: gitHints, references, ...extra },
         null,
         2,
       ),
     )
-    if (!args.apply) return 0
-  } else {
-    out(`\n${project.root}  迁移 ${normalized.length} 项${args.apply ? '（--apply）' : '（dry-run）'}\n`)
-    out(renderTable(['动作', '从', '到'], normalized.map((item) => [item.action, relPosix(project.root, item.from), item.to ? relPosix(project.root, item.to) : '（归档）'])))
-    if (references.length) {
-      out('\n引用待改（apply 只报告，不改链接）：')
-      out(
-        renderTable(
-          ['位置', '引用', '应改为'],
-          references.map((reference) => [`${reference.file}:${reference.line}`, reference.target, reference.expected ?? '（已归档，人工处理）']),
-        ),
-      )
-    }
-    if (gitHints.length) {
-      out('\n如需保留 git 历史，别用 apply 搬这些文件，改手工执行（二者择一）：')
-      for (const hint of gitHints) out(`  ${hint}`)
-    }
+
+  out(`\n${project.root}  迁移 ${normalized.length} 项${args.apply ? '（--apply）' : '（dry-run）'}\n`)
+  out(renderTable(['动作', '从', '到'], normalized.map((item) => [item.action, relPosix(project.root, item.from), item.to ? relPosix(project.root, item.to) : '（归档）'])))
+  if (references.length) {
+    out('\n引用待改（apply 只报告，不改链接）：')
+    out(
+      renderTable(
+        ['位置', '引用', '应改为'],
+        references.map((reference) => [`${reference.file}:${reference.line}`, reference.target, reference.expected ?? '（已归档，人工处理）']),
+      ),
+    )
+  }
+  if (gitHints.length) {
+    out('\n如需保留 git 历史，别用 apply 搬这些文件，改手工执行（二者择一）：')
+    for (const hint of gitHints) out(`  ${hint}`)
   }
 
   if (!args.apply) {
     out('\n这是 dry-run。确认后加 --apply。')
+    if (args.json) emitJson(false, 0)
     return 0
   }
 
@@ -762,45 +802,48 @@ function applyCommand(project, args) {
   const undo = ['# 由 project-docs 生成：逆序还原本次迁移', '$ErrorActionPreference = "Stop"', '']
   const done = []
 
-  for (const item of normalized) {
-    const sourceRel = relPosix(project.root, item.from)
-    let archivedTo = null
-    if (item.to) {
-      ensureDir(dirname(item.to))
-      copyFileSync(item.from, item.to)
-      if (!sameBytes(item.from, item.to)) {
-        fail(`复制校验失败，已停止：${sourceRel}`)
-        return 1
+  try {
+    for (const item of normalized) {
+      const sourceRel = relPosix(project.root, item.from)
+      let archivedTo = null
+      if (item.to) {
+        ensureDir(dirname(item.to))
+        copyFileSync(item.from, item.to)
+        if (!sameBytes(item.from, item.to)) throw new Error(`复制校验失败：${sourceRel}`)
       }
+      if (item.action !== 'copy') {
+        archivedTo = join(archiveDir, sourceRel)
+        ensureDir(dirname(archivedTo))
+        renameSync(item.from, archivedTo)
+      }
+      done.push({ ...item, archivedTo, sourceRel })
+      const record = { at: iso(), action: item.action, from: sourceRel, to: item.to ? relPosix(project.root, item.to) : null, archivedTo: archivedTo ? relPosix(project.root, archivedTo) : null, reason: item.reason }
+      writeText(logPath, (readText(logPath) ?? '') + JSON.stringify(record) + '\n')
     }
-    if (item.action !== 'copy') {
-      archivedTo = join(archiveDir, sourceRel)
-      ensureDir(dirname(archivedTo))
-      renameSync(item.from, archivedTo)
+    for (const item of done.slice().reverse()) {
+      if (item.to) undo.push(`Remove-Item -LiteralPath '${toPosix(item.to)}' -Force -ErrorAction SilentlyContinue`)
+      if (item.archivedTo) undo.push(`New-Item -ItemType Directory -Force -Path '${toPosix(dirname(item.from))}' | Out-Null; Move-Item -LiteralPath '${toPosix(item.archivedTo)}' -Destination '${toPosix(item.from)}' -Force`)
+      undo.push('')
     }
-    done.push({ ...item, archivedTo, sourceRel })
-    const record = { at: iso(), action: item.action, from: sourceRel, to: item.to ? relPosix(project.root, item.to) : null, archivedTo: archivedTo ? relPosix(project.root, archivedTo) : null, reason: item.reason }
-    writeText(logPath, (readText(logPath) ?? '') + JSON.stringify(record) + '\n')
+    writeText(join(project.root, 'docs', '.undo.ps1'), undo.join('\n'))
+    writeText(join(project.root, 'docs', '.undo.sh'), renderUndoShell(done))
+    saveJson(join(project.root, 'docs', '.migration-refs.json'), {
+      version: 1,
+      at: iso(),
+      moves: planRows,
+      references,
+    })
+  } catch (error) {
+    fail(`迁移中断：${error.message}（已完成 ${done.length} 项，未自动回滚）`)
+    if (args.json) emitJson(false, done.length, { error: error.message })
+    return 1
   }
-
-  for (const item of done.slice().reverse()) {
-    if (item.to) undo.push(`Remove-Item -LiteralPath '${toPosix(item.to)}' -Force -ErrorAction SilentlyContinue`)
-    if (item.archivedTo) undo.push(`New-Item -ItemType Directory -Force -Path '${toPosix(dirname(item.from))}' | Out-Null; Move-Item -LiteralPath '${toPosix(item.archivedTo)}' -Destination '${toPosix(item.from)}' -Force`)
-    undo.push('')
-  }
-  writeText(join(project.root, 'docs', '.undo.ps1'), undo.join('\n'))
-  writeText(join(project.root, 'docs', '.undo.sh'), renderUndoShell(done))
-  saveJson(join(project.root, 'docs', '.migration-refs.json'), {
-    version: 1,
-    at: iso(),
-    moves: normalized.map((item) => ({ from: relPosix(project.root, item.from), to: item.to ? relPosix(project.root, item.to) : null })),
-    references,
-  })
   out(`\n完成 ${done.length} 项。日志：docs/.migration-log.jsonl，回滚：docs/.undo.ps1 或 docs/.undo.sh。`)
   if (references.length) {
     out(`有 ${references.length} 处相对链接要跟着改，清单：docs/.migration-refs.json`)
     out('改完跑一次 check（默认含链接校验）确认。')
   }
+  if (args.json) emitJson(true, done.length)
   return 0
 }
 
@@ -911,10 +954,12 @@ function extractCommand(project, args) {
       '',
     ]
     for (const record of fresh) {
-      const hint = suggestDir(record.text)
+      const hint = suggestDocDir(project.root, record.text)
       const dateMatch = /(\d{4}-\d{2}-\d{2})/.exec(record.origin)
       lines.push(
-        `- [ ] \`${record.target}\`（来自 ${record.origin}${dateMatch ? `，date=${dateMatch[1]}` : ''}）→ 建议 \`docs/${hint}/\``,
+        `- [ ] \`${record.target}\`（来自 ${record.origin}${dateMatch ? `，date=${dateMatch[1]}` : ''}）→ ${
+          hint ? `建议 \`docs/${hint}/\`` : '布局已跳过对应目录，人工确认'
+        }`,
       )
     }
     const existing = exists(todoPath) ? (readText(todoPath) ?? '').split('\n').filter((line) => line.startsWith('- ')) : []

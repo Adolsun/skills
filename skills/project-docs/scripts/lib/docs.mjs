@@ -273,8 +273,13 @@ export const DOC_MAP_MARKER = '<!-- project-docs:doc-map -->'
 /** Directory names from the resolved layout that the (hand-written) section never mentions. */
 export function docMapMissingEntries(sectionText, root) {
   return resolveDocDirs(root)
-    .entries.filter((entry) => !sectionText.includes(entry.name))
+    .entries.filter((entry) => !mentionsDir(sectionText, entry.name))
     .map((entry) => entry.name)
+}
+
+/** A directory counts as mapped when written as `notes/`, `docs/notes` or `` `notes` ``. */
+function mentionsDir(text, name) {
+  return text.includes(`${name}/`) || text.includes(`docs/${name}`) || text.includes(`\`${name}\``)
 }
 
 const HEADING_NUMBER = /^\s*(?:\d{1,2}(?:[.．]\d{1,2})*[.．、)）]|[一二三四五六七八九十]+[、.．])\s*/
@@ -638,6 +643,13 @@ export function suggestDir(text) {
     .map(([dir, regex]) => ({ dir, hits: (sample.match(new RegExp(regex.source, 'gi')) ?? []).length }))
     .sort((a, b) => b.hits - a.hits)
   return scored[0] && scored[0].hits > 0 ? scored[0].dir : 'notes'
+}
+
+/** Where a suggested role actually lives, or null when the layout skips it. */
+export function suggestDocDir(root, text) {
+  const role = suggestDir(text)
+  const slot = resolveDocDirs(root).entries.find((entry) => entry.role === role || entry.name === role)
+  return slot ? slot.name : null
 }
 
 /** Heuristic classification for one candidate path. The agent reviews the result. */

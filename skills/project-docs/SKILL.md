@@ -13,7 +13,7 @@ description: Use when a project or repository has no documentation layout yet (n
 
 - **新建／刚 clone／刚 `git init`**：还没有 `AGENTS.md`、没有 `docs/`，先搭骨架；
 - **接手已有项目**：已有零散文档、或有 `.workbuddy/memory/` 这类产品私有记忆，需要归整并抽取。
-- **已有文档、只是要重组或体检**：跑 `check`（默认含相对链接校验）；要搬文件时用 `inventory` + `apply`，`apply` 会回报迁移后需要跟着改的引用。
+- **已有文档、只是要重组或体检**：跑 `check`（默认查根、`docs/` 与各子目录 `README.md` 的相对链接，`--links-all` 查全部）；要搬文件时用 `inventory` + `apply`，`apply` 会回报迁移后需要跟着改的引用。
 
 其余时候用 `check` 看一眼是否漂移就够了，不要每次会话都重跑 `scaffold`。
 
