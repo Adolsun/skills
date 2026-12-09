@@ -1,7 +1,8 @@
 import { basename, join, relative } from 'node:path'
-import { exists, isDir, listFiles, readText, relPosix, toPosix } from './common.mjs'
+import { exists, isDir, listFiles, loadJson, readText, relPosix, toPosix } from './common.mjs'
 
 export const DOC_DIRS = [
+  { name: 'status', title: '状态', purpose: '现在到哪、还没做什么、有哪些待修缺陷', not: '设计理由、操作步骤、历史记录' },
   { name: 'design', title: '设计', purpose: '为什么这样设计、放弃了什么', not: '操作步骤、字段清单' },
   { name: 'deploy', title: '部署', purpose: '怎么发、怎么回滚、环境与参数', not: '选型理由、用法说明' },
   { name: 'guide', title: '使用', purpose: '怎么用，按顺序走一遍', not: '设计取舍、内部实现' },
@@ -12,6 +13,130 @@ export const DOC_DIRS = [
 ]
 
 export const DOC_DIR_NAMES = DOC_DIRS.map((d) => d.name)
+
+export const LAYOUT_FILE = '.docs-layout.json'
+
+/** Roles whose directory the scripts themselves traverse; rename them would desync checks. */
+const MAPPABLE_ROLES = new Set(DOC_DIR_NAMES.filter((name) => !['deploy', 'notes', 'archive'].includes(name)))
+
+/**
+ * Optional per-repository layout: map a role onto an existing directory, declare a
+ * role as N/A, or register extra directories. Missing file = the default skeleton,
+ * so nothing changes for repositories that are happy with it.
+ */
+export function readLayout(root) {
+  const candidates = [join(root, 'docs', LAYOUT_FILE), join(root, LAYOUT_FILE)]
+  const file = candidates.find((candidate) => exists(candidate))
+  if (!file) return { status: 'none', file: null, roles: {}, skip: [], extra: [], errors: [] }
+
+  const rel = relPosix(root, file)
+  const invalid = (errors) => ({ status: 'invalid', file, roles: {}, skip: [], extra: [], errors })
+  let raw
+  try {
+    raw = loadJson(file, null)
+  } catch (error) {
+    return invalid([`${rel}：${error.message}`])
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return invalid([`${rel}：顶层必须是对象`])
+
+  const errors = []
+  const known = new Set(DOC_DIR_NAMES)
+  const roles = {}
+  const skip = []
+  const extra = []
+
+  if (raw.version !== undefined && raw.version !== 1) errors.push(`${rel}：version 目前只支持 1`)
+
+  if (raw.roles !== undefined) {
+    if (!raw.roles || typeof raw.roles !== 'object' || Array.isArray(raw.roles)) {
+      errors.push(`${rel}：roles 必须是 { 角色: 目录 } 对象`)
+    } else {
+      for (const [role, value] of Object.entries(raw.roles)) {
+        const dir = normalizeLayoutDir(value)
+        if (!known.has(role)) errors.push(`${rel}：roles 里的未知角色 “${role}”（可用：${DOC_DIR_NAMES.join('、')}）`)
+        else if (!MAPPABLE_ROLES.has(role)) errors.push(`${rel}：角色 ${role} 由脚本按固定路径使用，不能改名；不需要请放进 skip`)
+        else if (!dir) errors.push(`${rel}：角色 ${role} 的目录名无效`)
+        else roles[role] = dir
+      }
+    }
+  }
+
+  if (raw.skip !== undefined) {
+    if (!Array.isArray(raw.skip)) errors.push(`${rel}：skip 必须是角色名数组`)
+    else {
+      for (const role of raw.skip) {
+        if (!known.has(role)) errors.push(`${rel}：skip 里的未知角色 “${role}”`)
+        else if (!skip.includes(role)) skip.push(role)
+      }
+    }
+  }
+
+  if (raw.extra !== undefined) {
+    if (!Array.isArray(raw.extra)) errors.push(`${rel}：extra 必须是数组`)
+    else {
+      for (const item of raw.extra) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          errors.push(`${rel}：extra 的条目必须是对象`)
+          continue
+        }
+        const dir = normalizeLayoutDir(item.dir)
+        if (!dir) {
+          errors.push(`${rel}：extra 条目缺少有效的 dir`)
+          continue
+        }
+        extra.push({
+          name: dir,
+          title: String(item.title ?? dir),
+          purpose: String(item.purpose ?? '（未写职责）'),
+          not: String(item.not ?? '—'),
+        })
+      }
+    }
+  }
+
+  const effective = new Map()
+  for (const dir of DOC_DIRS) {
+    if (skip.includes(dir.name)) continue
+    const name = roles[dir.name] ?? dir.name
+    if (effective.has(name)) errors.push(`${rel}：目录 “${name}” 同时被 ${effective.get(name)} 和 ${dir.name} 使用`)
+    else effective.set(name, dir.name)
+  }
+  for (const item of extra) {
+    if (effective.has(item.name)) errors.push(`${rel}：extra 目录 “${item.name}” 与角色 ${effective.get(item.name)} 重名`)
+  }
+
+  return { status: errors.length ? 'invalid' : 'ok', file, roles, skip, extra, errors }
+}
+
+function normalizeLayoutDir(value) {
+  if (typeof value !== 'string') return null
+  const clean = toPosix(value.trim())
+    .replace(/^\.?\/+/, '')
+    .replace(/^docs\/+/, '')
+    .replace(/\/+$/, '')
+  if (!clean || clean.split('/').some((part) => part === '..' || part === '')) return null
+  return clean
+}
+
+/** Built-in roles with layout overrides applied, then extras. Order drives doc map and index. */
+export function resolveDocDirs(root) {
+  const layout = readLayout(root)
+  const entries = []
+  const seen = new Set()
+  for (const dir of DOC_DIRS) {
+    if (layout.skip.includes(dir.name)) continue
+    const name = layout.roles[dir.name] ?? dir.name
+    if (seen.has(name)) continue
+    seen.add(name)
+    entries.push({ ...dir, name, role: dir.name, mapped: name !== dir.name, extra: false })
+  }
+  for (const item of layout.extra) {
+    if (seen.has(item.name)) continue
+    seen.add(item.name)
+    entries.push({ name: item.name, role: null, title: item.title, purpose: item.purpose, not: item.not, mapped: false, extra: true })
+  }
+  return { layout, entries }
+}
 
 /** Files under docs/notes/ that are views or hand-written indexes rather than dated notes. */
 export const NOTE_EXCLUDED = new Set(['timeline.md', 'phases.md', 'readme.md'])
@@ -138,35 +263,101 @@ export const SECTION_NAMES = ['文档地图', '目录结构', '文档结构', '�
 
 const SECTION_HEADING = '文档地图'
 
-function normalizeHeading(text) {
-  return text.replace(/\s+/g, '').toLowerCase()
+const HEADING_NUMBER = /^\s*(?:\d{1,2}(?:[.．]\d{1,2})*[.．、)）]|[一二三四五六七八九十]+[、.．])\s*/
+
+/** Heading text without its numbering or trailing punctuation, for comparison only. */
+export function normalizeHeading(text) {
+  return String(text)
+    .trim()
+    .replace(HEADING_NUMBER, '')
+    .replace(/[\s：:。.、，,；;！!？?]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .toLowerCase()
 }
 
-export function findSection(text, candidates = SECTION_NAMES) {
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * A heading matches when it equals a candidate, or extends it: "1. 文档地图与按需取用"
+ * and "文档地图：怎么读" are the doc map, not a missing section. ASCII candidates
+ * need a word boundary so "docs" does not match "docstring".
+ */
+function matchSectionHeading(heading, candidates) {
+  const norm = normalizeHeading(heading)
+  if (!norm) return null
+  for (const candidate of candidates) {
+    const want = normalizeHeading(candidate)
+    if (!want) continue
+    if (norm === want) return candidate
+    if (/[^\x00-\x7f]/.test(want)) {
+      if (norm.startsWith(want)) return candidate
+    } else if (new RegExp(`^${escapeRegExp(want)}(?:[\\s:：\\-—–·/|、（(]).*$`).test(norm)) {
+      return candidate
+    }
+  }
+  return null
+}
+
+/** H2 headings outside fenced code, with byte offsets. */
+function scanHeadings(text) {
   const lines = text.split('\n')
-  const wanted = new Set(candidates.map(normalizeHeading))
-  const hits = []
+  const headings = []
+  let inFence = false
   let offset = 0
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
-    const heading = /^##\s+(.+?)\s*$/.exec(line)
-    if (heading && wanted.has(normalizeHeading(heading[1]))) {
-      hits.push({ index: i, start: offset, heading: heading[1].trim() })
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      inFence = !inFence
+    } else if (!inFence) {
+      const match = /^##\s+(.+?)\s*$/.exec(line)
+      if (match) headings.push({ index: i, start: offset, heading: match[1].trim() })
     }
     offset += line.length + 1
+  }
+  return headings
+}
+
+export function findSection(text, candidates = SECTION_NAMES) {
+  const headings = scanHeadings(text)
+  const hits = []
+  for (const heading of headings) {
+    if (matchSectionHeading(heading.heading, candidates)) hits.push(heading)
   }
   if (hits.length === 0) return { status: 'none', headings: [] }
   if (hits.length > 1) return { status: 'many', headings: hits.map((hit) => hit.heading) }
 
-  const hit = hits[0]
-  let end = text.length
-  for (let i = hit.index + 1; i < lines.length; i++) {
-    if (/^##\s+/.test(lines[i])) {
-      end = lines.slice(0, i).join('\n').length + 1
-      break
-    }
-  }
+  return oneSection(text, headings, hits[0])
+}
+
+/** Pin a section by the heading the user actually saw, ignoring numbering/punctuation. */
+export function findSectionByHeading(text, heading) {
+  const wanted = normalizeHeading(heading)
+  const headings = scanHeadings(text)
+  const hits = headings.filter((item) => normalizeHeading(item.heading) === wanted)
+  if (hits.length === 0) return { status: 'none', headings: [] }
+  if (hits.length > 1) return { status: 'many', headings: hits.map((hit) => hit.heading) }
+  return oneSection(text, headings, hits[0])
+}
+
+function oneSection(text, headings, hit) {
+  const next = headings.find((heading) => heading.index > hit.index)
+  const end = next ? next.start : text.length
   return { status: 'one', section: { ...hit, end, text: text.slice(hit.start, end) } }
+}
+
+/** Duplicate H2 titles, ignoring numbering, so a doubled doc map is visible. */
+export function duplicateHeadings(text) {
+  const seen = new Set()
+  const duplicates = []
+  for (const heading of scanHeadings(text)) {
+    const key = normalizeHeading(heading.heading)
+    if (!key) continue
+    if (seen.has(key)) duplicates.push(heading.heading)
+    else seen.add(key)
+  }
+  return duplicates
 }
 
 /** Replace a section's body in place, keeping every byte outside it. */
@@ -208,7 +399,7 @@ export function insertSection(text, heading, body) {
 }
 
 export function renderDocMap(root) {
-  const rows = DOC_DIRS.map((dir) => `| \`${dir.name}/\` | ${dir.purpose} | ${dir.not} |`)
+  const rows = resolveDocDirs(root).entries.map((dir) => `| \`${dir.name}/\` | ${dir.purpose} | ${dir.not} |`)
   return [
     '`docs/` 按作用类型分区。新文档先在下表找到归属；找不到合适的目录时，先讨论是否真的需要新增，而不是随手建一个。',
     '',
@@ -233,7 +424,7 @@ export function renderSubprojects(embedded) {
   ].join('\n')
 }
 
-export function agentsTemplate({ name, type, embedded }) {
+export function agentsTemplate({ name, type, embedded, root }) {
   const sections = [
     `# AGENTS.md`,
     '',
@@ -249,7 +440,7 @@ export function agentsTemplate({ name, type, embedded }) {
     '',
     `## ${SECTION_HEADING}`,
     '',
-    renderDocMap(),
+    renderDocMap(root),
   ]
   if (type === 'docs-repo' || type === 'workspace') {
     sections.push('', '## 子项目', '', renderSubprojects(embedded))
@@ -262,7 +453,7 @@ export function agentsTemplate({ name, type, embedded }) {
     '- 文档仓与代码仓分开时，跨仓改动两处都提交，并在提交信息里互相引用。',
     '- 部署一律走 `docs/deploy/` 的流程，不在会话里手工拼命令上线。',
     '- 不把凭据写进任何文档，只写变量名与位置。',
-    '- 文档写当前状态；历史留在 git 与 `docs/notes/`。',
+    '- 文档写当前状态；待办与缺陷进 `docs/status/`，历史留在 git 与 `docs/notes/`。',
     '',
     '## 环境与坑',
     '',
@@ -272,7 +463,7 @@ export function agentsTemplate({ name, type, embedded }) {
   return sections.join('\n')
 }
 
-export function scratchTemplate({ name }) {
+export function scratchTemplate({ name, root }) {
   return [
     '# AGENTS.md',
     '',
@@ -280,7 +471,7 @@ export function scratchTemplate({ name }) {
     '',
     `## ${SECTION_HEADING}`,
     '',
-    renderDocMap(),
+    renderDocMap(root),
     '',
     '## 规则',
     '',
@@ -324,26 +515,89 @@ function summarize(text) {
 }
 
 export function renderIndex(root) {
-  const lines = ['# docs', '', '本目录按作用类型分区，条目由 `project-docs index` 生成，不要手工维护顺序。', '']
-  for (const dir of DOC_DIRS) {
+  return [
+    '# docs',
+    '',
+    '本目录按作用类型分区。下面标记块由 `project-docs index` 生成，块内不要手改；块外可以写本仓自己的说明。',
+    '',
+    INDEX_START,
+    '',
+    renderIndexBlock(root).trim(),
+    '',
+    INDEX_END,
+    '',
+  ].join('\n')
+}
+
+export const INDEX_START = '<!-- project-docs:index:start -->'
+export const INDEX_END = '<!-- project-docs:index:end -->'
+
+/** The generated part of docs/README.md, without the file's heading and hand-written prose. */
+export function renderIndexBlock(root) {
+  const lines = []
+  for (const dir of resolveDocDirs(root).entries) {
     const dirPath = join(root, 'docs', dir.name)
     lines.push(`## ${dir.name} — ${dir.purpose}`, '')
-    const files = isDir(dirPath) ? listFiles(dirPath, { recursive: true, maxDepth: 2 }).filter((file) => file.name.endsWith('.md')) : []
+    const files = isDir(dirPath)
+      ? listFiles(dirPath, { recursive: true, maxDepth: 2 })
+          .filter((file) => file.name.endsWith('.md'))
+          // timeline.md is a generated view; the bullet below announces it, no need to list it as a note.
+          .filter((file) => !(dir.role === 'notes' && file.name.toLowerCase() === 'timeline.md'))
+      : []
     if (files.length === 0) {
       lines.push('（暂无）')
     } else {
       for (const file of files) {
         const rel = relPosix(join(root, 'docs'), file.path)
-        const summary = summarize(stripFrontmatter(readText(file.path) ?? ''))
-        lines.push(`- [${file.name.replace(/\.md$/, '')}](${rel})${summary ? ` — ${summary}` : ''}`)
+        const summary = indexSummary(file.path)
+        lines.push(`- [${file.name.replace(/\.md$/, '')}](${rel})${summary}`)
       }
-      if (dir.name === 'notes') {
-        lines.push('- 时间线：`notes/timeline.md`（由 `index` 生成，按 note 的 `date` 排序）')
-      }
+    }
+    if (dir.role === 'notes') {
+      lines.push('- 时间线：`notes/timeline.md`（由 `index` 生成，按 note 的 `date` 排序）')
     }
     lines.push('')
   }
   return lines.join('\n')
+}
+
+/** `purpose` / `read_when` frontmatter beats a first-sentence guess. */
+function indexSummary(file) {
+  const { data, body } = parseFrontmatter(readText(file) ?? '')
+  const purpose = (data.purpose ?? '').trim()
+  const readWhen = (data.read_when ?? data['read-when'] ?? '').trim()
+  const summary = purpose || summarize(body)
+  const parts = []
+  if (summary) parts.push(` — ${summary}`)
+  if (readWhen) parts.push(`（何时读：${readWhen}）`)
+  return parts.join('')
+}
+
+/**
+ * Merge freshly generated content into docs/README.md:
+ *  - markers present: rewrite only the block, keep hand-written prose;
+ *  - exact match: no change;
+ *  - legacy generated index: upgrade to the marked format;
+ *  - anything else: `unmarked` — hand-maintained, the caller decides whether to overwrite.
+ */
+export function mergeIndex(current, root) {
+  const full = renderIndex(root)
+  if (current === undefined) return { status: 'create', content: full }
+  if (current.includes(INDEX_START) && current.includes(INDEX_END)) {
+    const start = current.indexOf(INDEX_START)
+    const end = current.indexOf(INDEX_END, start)
+    if (end !== -1) {
+      const merged = `${current.slice(0, start + INDEX_START.length)}\n\n${renderIndexBlock(root).trim()}\n\n${current.slice(end)}`
+      return { status: merged === current ? 'unchanged' : 'update', content: merged }
+    }
+  }
+  if (current.trim() === full.trim()) return { status: 'unchanged', content: current }
+  if (isLegacyIndex(current)) return { status: 'upgrade', content: full }
+  return { status: 'unmarked', content: full }
+}
+
+function isLegacyIndex(text) {
+  return /^#\s*docs\b/i.test(text.trimStart()) && text.includes('由 `project-docs index` 生成')
 }
 
 const KEYWORDS = {
@@ -357,6 +611,9 @@ const KEYWORDS = {
 
 const ROOT_KEEP = /^(agents|readme|license|contributing|changelog|security|code_of_conduct)(\.|$)/i
 const LEAVE_EXT = /\.(xlsx|xls|csv|pdf|png|jpe?g|gif|svg|zip|7z|rar|docx?|pptx?|py|sh|ps1|bat|exe|dll|json|ya?ml)$/i
+/** Phase/milestone snapshots and dated reports are records, not design docs. */
+const SNAPSHOT_NAME = /^(?:phase|stage|milestone|sprint|迭代|阶段|里程碑)[\s._-]*\d+/i
+const DATED_NAME = /(?:^|[\s._-])(?:19|20)\d{2}[-_.]?(?:0[1-9]|1[0-2])[-_.]?(?:0[1-9]|[12]\d|3[01])(?:[\s._-]|$)/
 
 /** Which docs/ directory best fits this text? Used for memory extraction hints. */
 export function suggestDir(text) {
@@ -379,6 +636,13 @@ export function classify(root, absolutePath) {
   const inRoot = !rel.includes('/')
   if (inRoot && ROOT_KEEP.test(name)) return { action: 'keep-root', reason: '根目录准入文件' }
   if (!name.endsWith('.md')) return { action: 'leave', reason: '非 Markdown' }
+  if (SNAPSHOT_NAME.test(name) || DATED_NAME.test(name)) {
+    return {
+      action: 'needs-review',
+      reason: '文件名像阶段/日期快照，确认放 docs/notes/、docs/status/ 或 docs/archive/',
+      confidence: 0.5,
+    }
+  }
 
   const text = readText(absolutePath) ?? ''
   const dir = suggestDir(`${name}\n${text}`)
@@ -393,8 +657,4 @@ export function classify(root, absolutePath) {
 
 function isFileish(file) {
   return /\.\w+$/.test(file)
-}
-
-export function nowForRecord() {
-  return iso()
 }

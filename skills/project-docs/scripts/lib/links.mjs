@@ -1,0 +1,88 @@
+import { dirname, resolve } from 'node:path'
+import { exists, readText } from './common.mjs'
+
+const SKIP_PROTOCOL = /^[a-z][a-z0-9+.-]*:/i
+
+/**
+ * Relative Markdown links and images outside fenced/inline code. Anchors,
+ * absolute paths and external URLs are returned as null targets and ignored.
+ * This is a lint, not a Markdown parser: reference-style usages are skipped.
+ */
+export function markdownLinks(file, text) {
+  const links = []
+  const lines = text.split('\n')
+  let inFence = false
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i]
+    if (/^\s*(?:```|~~~)/.test(line)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+    line = line.replace(/`[^`]*`/g, (match) => ' '.repeat(match.length))
+
+    const definition = /^\s{0,3}\[[^\]]+\]:\s*(<[^>]+>|\S+)/.exec(line)
+    if (definition) {
+      const path = cleanTarget(definition[1])
+      if (path) links.push({ line: i + 1, raw: unwrap(definition[1]), path })
+    }
+
+    const inline = /!?\[[^\]]*\]\(\s*(<[^>\n]*>|[^)\s]+)(?:\s+["'][^"']*["'])?\s*\)/g
+    let match
+    while ((match = inline.exec(line))) {
+      const path = cleanTarget(match[1])
+      if (path) links.push({ line: i + 1, raw: unwrap(match[1]), path })
+    }
+  }
+  return links
+}
+
+function unwrap(value) {
+  const trimmed = value.trim()
+  return trimmed.startsWith('<') && trimmed.endsWith('>') ? trimmed.slice(1, -1).trim() : trimmed
+}
+
+function cleanTarget(raw) {
+  const value = unwrap(raw)
+  if (!value) return null
+  if (value.startsWith('#') || value.startsWith('//') || value.startsWith('/')) return null
+  if (SKIP_PROTOCOL.test(value)) return null
+  if (value.includes('{{') || value.includes('${')) return null
+  const withoutQuery = value.split('#')[0].split('?')[0]
+  if (!withoutQuery) return null
+  try {
+    return decodeURIComponent(withoutQuery)
+  } catch {
+    return withoutQuery
+  }
+}
+
+/** Broken relative links for a list of `{ path, rel }` Markdown files. */
+export function brokenLinks(files) {
+  const broken = []
+  for (const file of files) {
+    const text = readText(file.path) ?? ''
+    for (const link of markdownLinks(file.path, text)) {
+      if (!exists(resolve(dirname(file.path), link.path))) broken.push({ file, ...link })
+    }
+  }
+  return broken
+}
+
+/**
+ * References that will break once `moves` ({ from, to }) run, so `apply` can hand
+ * back a to-do list instead of leaving the reader to grep for them afterwards.
+ */
+export function movedFileReferences(files, moves) {
+  const byOld = new Map(moves.map((move) => [resolve(move.from), move]))
+  const hits = []
+  for (const file of files) {
+    const text = readText(file.path) ?? ''
+    for (const link of markdownLinks(file.path, text)) {
+      const target = resolve(dirname(file.path), link.path)
+      const move = byOld.get(target)
+      if (move) hits.push({ file, ...link, move })
+    }
+  }
+  return hits
+}

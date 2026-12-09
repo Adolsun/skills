@@ -1,0 +1,242 @@
+#!/usr/bin/env node
+/**
+ * Regression harness for project-docs. No dependencies, no fixtures committed:
+ * every case builds a throwaway repository under the OS temp directory and
+ * removes it afterwards. Run: node scripts/selftest.mjs
+ */
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { duplicateHeadings, findSection, mergeIndex, renderDocMap, resolveDocDirs } from './lib/docs.mjs'
+
+const SCRIPTS = dirname(fileURLToPath(import.meta.url))
+const CLI = join(SCRIPTS, 'project-docs.mjs')
+const roots = []
+const results = []
+
+function test(name, fn) {
+  try {
+    fn()
+    results.push(`PASS ${name}`)
+  } catch (error) {
+    results.push(`FAIL ${name}\n     ${error.message}`)
+  }
+}
+
+function tempRepo(name) {
+  const dir = mkdtempSync(join(tmpdir(), `pd-${name}-`))
+  roots.push(dir)
+  spawnSync('git', ['-C', dir, 'init', '-q'], { encoding: 'utf8' })
+  return dir
+}
+
+function write(root, rel, content) {
+  const file = join(root, rel)
+  mkdirSync(join(file, '..'), { recursive: true })
+  writeFileSync(file, content, 'utf8')
+}
+
+function read(root, rel) {
+  return readFileSync(join(root, rel), 'utf8')
+}
+
+function run(command, root, ...flags) {
+  return spawnSync(process.execPath, [CLI, command, root, ...flags], { encoding: 'utf8' })
+}
+
+function checkJson(root, ...flags) {
+  const result = run('check', root, '--json', ...flags)
+  return { result, report: JSON.parse(result.stdout) }
+}
+
+const codes = (report) => report.issues.map((issue) => issue.code)
+
+// --- section matching -------------------------------------------------------
+
+test('numbered heading is the doc map', () => {
+  const found = findSection('# A\n\n## 1. 文档地图与按需取用\n\n手写\n\n## 规则\n\n- x\n')
+  assert.equal(found.status, 'one')
+  assert.equal(found.section.heading, '1. 文档地图与按需取用')
+  assert.match(found.section.text, /手写/)
+  assert.doesNotMatch(found.section.text, /规则/)
+})
+
+test('heading suffix is the doc map', () => {
+  assert.equal(findSection('## 文档地图：怎么读\n\ntext\n').status, 'one')
+  assert.equal(findSection('## 目录结构说明\n\ntext\n').status, 'one')
+})
+
+test('fenced code is not a heading', () => {
+  assert.equal(findSection('## 规则\n\n```sh\n## 文档地图\n```\n').status, 'none')
+})
+
+test('duplicate H2 detected across numbering', () => {
+  assert.deepEqual(duplicateHeadings('## 文档地图\n\na\n\n## 1. 文档地图\n\nb\n'), ['1. 文档地图'])
+})
+
+test('--section resolves an ambiguous doc map', () => {
+  const root = tempRepo('section')
+  write(root, 'AGENTS.md', '# A\n\n## 文档地图\n\n旧的\n\n## 目录结构\n\n另一节\n')
+  const ambiguous = checkJson(root).report
+  assert.ok(codes(ambiguous).includes('ambiguous-doc-map'))
+  const pinned = checkJson(root, '--section', '目录结构').report
+  assert.ok(!codes(pinned).includes('ambiguous-doc-map'))
+  assert.ok(codes(pinned).includes('doc-map-drift'))
+  const missing = checkJson(root, '--section', '不存在')
+  assert.ok(codes(missing.report).includes('section-not-found'))
+  const scaffold = run('scaffold', root, '--section', '不存在')
+  assert.equal(scaffold.status, 2)
+})
+
+// --- scaffold + index ------------------------------------------------------
+
+test('scaffold writes marked index and status dir', () => {
+  const root = tempRepo('scaffold')
+  const result = run('scaffold', root, '--apply')
+  assert.equal(result.status, 0, result.stderr)
+  const index = read(root, 'docs/README.md')
+  assert.match(index, /project-docs:index:start/)
+  assert.match(index, /project-docs:index:end/)
+  assert.match(index, /## status/)
+  assert.ok(statSync(join(root, 'docs/status')).isDirectory())
+  assert.ok(existsSync(join(root, 'docs/notes/timeline.md')))
+  const { result: checked, report } = checkJson(root)
+  assert.equal(checked.status, 0, JSON.stringify(report.issues))
+  assert.deepEqual(codes(report), [])
+})
+
+test('index rewrites only the marked block', () => {
+  const root = tempRepo('merge')
+  run('scaffold', root, '--apply')
+  const before = read(root, 'docs/README.md').replace('# docs\n\n', '# docs\n\n本仓特有说明：先读 guide。\n\n')
+  writeFileSync(join(root, 'docs/README.md'), before, 'utf8')
+  write(root, 'docs/guide/intro.md', '# 简介\n\n这是引导。\n')
+  const result = run('index', root, '--apply')
+  assert.equal(result.status, 0, result.stderr)
+  const after = read(root, 'docs/README.md')
+  assert.match(after, /本仓特有说明/)
+  assert.match(after, /\[intro\]\(guide\/intro\.md\)/)
+})
+
+test('hand-written index is not overwritten', () => {
+  const root = tempRepo('manual')
+  run('scaffold', root, '--apply')
+  writeFileSync(join(root, 'docs/README.md'), '# docs\n\n手写索引，别动我。\n', 'utf8')
+  const skipped = run('index', root, '--apply')
+  assert.equal(skipped.status, 0, skipped.stderr)
+  assert.equal(read(root, 'docs/README.md'), '# docs\n\n手写索引，别动我。\n')
+  const forced = run('index', root, '--apply', '--force-index')
+  assert.equal(forced.status, 0, forced.stderr)
+  assert.match(read(root, 'docs/README.md'), /project-docs:index:start/)
+})
+
+test('scaffold --force-index takes over a hand-written index', () => {
+  const root = tempRepo('force-index')
+  run('scaffold', root, '--apply')
+  writeFileSync(join(root, 'docs/README.md'), '# docs\n\n手写。\n', 'utf8')
+  const dry = run('scaffold', root)
+  assert.match(dry.stdout, /skip\s+docs\/README\.md/)
+  const forced = run('scaffold', root, '--apply', '--force-index')
+  assert.equal(forced.status, 0, forced.stderr)
+  assert.match(read(root, 'docs/README.md'), /project-docs:index:start/)
+})
+
+test('index uses purpose and read_when frontmatter', () => {
+  const root = tempRepo('frontmatter')
+  run('scaffold', root, '--apply')
+  write(root, 'docs/guide/a.md', '---\npurpose: 第一次上手\nread_when: 环境没配好时\n---\n\n# A\n')
+  const result = run('index', root, '--apply')
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(read(root, 'docs/README.md'), /第一次上手（何时读：环境没配好时）/)
+})
+
+// --- layout ----------------------------------------------------------------
+
+test('layout maps roles, skips dirs, adds extras', () => {
+  const root = tempRepo('layout')
+  run('scaffold', root, '--apply')
+  write(root, 'docs/.docs-layout.json', JSON.stringify({
+    version: 1,
+    roles: { conventions: 'knowledge-base' },
+    skip: ['deploy', 'reference'],
+    extra: [{ dir: 'plans', title: '路线图', purpose: '当前进度与待办', not: '设计细节' }],
+  }))
+  mkdirSync(join(root, 'docs/knowledge-base'), { recursive: true })
+  mkdirSync(join(root, 'docs/plans'), { recursive: true })
+  const { report } = checkJson(root)
+  const missing = report.issues.filter((issue) => issue.code === 'missing-doc-dir').map((issue) => issue.message)
+  assert.ok(!missing.some((line) => line.includes('deploy')), missing.join('|'))
+  assert.ok(!missing.some((line) => line.includes('reference')), missing.join('|'))
+  assert.ok(!missing.some((line) => line.includes('conventions')), missing.join('|'))
+  const map = renderDocMap(root)
+  assert.match(map, /knowledge-base/)
+  assert.match(map, /plans/)
+  const { entries } = resolveDocDirs(root)
+  assert.ok(entries.some((entry) => entry.name === 'plans' && entry.extra))
+})
+
+test('invalid layout is an error', () => {
+  const root = tempRepo('layout-bad')
+  run('scaffold', root, '--apply')
+  write(root, 'docs/.docs-layout.json', JSON.stringify({ version: 1, roles: { notes: 'journal' } }))
+  const { result, report } = checkJson(root)
+  assert.equal(result.status, 1)
+  assert.ok(codes(report).includes('layout-invalid'))
+})
+
+test('mergeIndex leaves a marked block alone when unchanged', () => {
+  const root = tempRepo('merge-stable')
+  run('scaffold', root, '--apply')
+  const current = read(root, 'docs/README.md')
+  assert.equal(mergeIndex(current, root).status, 'unchanged')
+})
+
+// --- links -----------------------------------------------------------------
+
+test('broken relative links are reported and can be disabled', () => {
+  const root = tempRepo('links')
+  run('scaffold', root, '--apply')
+  write(root, 'docs/guide/a.md', '# A\n\n[好](../design/none.md)\n\n[外链](https://example.com/x.md)\n\n`[代码](../nope.md)`\n')
+  const { report } = checkJson(root)
+  const broken = report.issues.filter((issue) => issue.code === 'broken-link')
+  assert.equal(broken.length, 1, JSON.stringify(broken))
+  assert.match(broken[0].message, /docs\/guide\/a\.md:3/)
+  const disabled = checkJson(root, '--no-links')
+  assert.equal(disabled.report.issues.filter((issue) => issue.code === 'broken-link').length, 0)
+  const strict = run('check', root, '--strict', '--json')
+  assert.equal(strict.status, 1)
+})
+
+// --- apply -----------------------------------------------------------------
+
+test('apply reports references and writes undo.sh', () => {
+  const root = tempRepo('apply')
+  run('scaffold', root, '--apply')
+  write(root, 'old.md', '# 旧文档\n')
+  write(root, 'README.md', '[旧文档](old.md)\n')
+  write(root, 'docs/guide/ref.md', '[旧文档](../../old.md)\n')
+  write(root, 'docs/.migration-plan.json', JSON.stringify([
+    { from: 'old.md', to: 'docs/design/old.md', action: 'move', reason: '测试' },
+  ]))
+  const result = run('apply', root, '--apply', '--allow-dirty')
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(read(root, 'docs/design/old.md'), /旧文档/)
+  const refs = JSON.parse(read(root, 'docs/.migration-refs.json'))
+  assert.equal(refs.references.length, 2)
+  const guide = refs.references.find((reference) => reference.file === 'docs/guide/ref.md')
+  assert.equal(guide.to, 'docs/design/old.md')
+  assert.equal(guide.expected, '../design/old.md')
+  assert.match(read(root, 'docs/.undo.sh'), /mv -f/)
+})
+
+// --- summary ---------------------------------------------------------------
+
+for (const dir of roots) rmSync(dir, { recursive: true, force: true })
+
+console.log(results.join('\n'))
+const failed = results.filter((line) => line.startsWith('FAIL'))
+console.log(`\n${results.length - failed.length}/${results.length} passed`)
+process.exitCode = failed.length ? 1 : 0

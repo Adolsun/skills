@@ -6,16 +6,49 @@
 
 | 命令 | 作用 | 主要参数 |
 |---|---|---|
-| `check` | 结构、漂移、note 日期、时间线、`.gitignore` 覆盖、跨仓 CI 校验 | `--strict`（漂移与缺日期升为 error）、`--tracked`（查被跟踪文件）、`--new-repo`／`--scratch`、`--json` |
-| `scaffold` | 建目录、`AGENTS.md`、README 骨架、`.gitignore`、索引 | `--apply`、`--no-docs`（scratch 轻量）、`--section "<标题>"`、`--force-section`、`--new-repo`／`--scratch`、`--json` |
+| `check` | 结构、漂移、note 日期、时间线、相对链接、`.gitignore` 覆盖、跨仓 CI 校验 | `--strict`（漂移、缺日期、坏链接升为 error）、`--no-links`（跳过链接校验）、`--section "<标题>"`（多候选时指定）、`--tracked`（查被跟踪文件）、`--new-repo`／`--scratch`、`--json` |
+| `scaffold` | 建目录、`AGENTS.md`、README 骨架、`.gitignore`、索引 | `--apply`、`--no-docs`（scratch 轻量）、`--section "<标题>"`、`--force-section`、`--force-index`、`--new-repo`／`--scratch`、`--json` |
 | `inventory` | 盘点 + 分类候选 | `--new-repo`／`--scratch`、`--json` |
 | `apply` | 执行迁移计划 | `--plan <file>`、`--apply`、`--allow-dirty`、`--json` |
 | `extract` | 抽取私有记忆 | `--from-children`、`--apply`、`--min <n>`、`--json` |
-| `index` | 重新生成 `docs/README.md` 与 `docs/notes/timeline.md` | `--apply`、`--json` |
+| `index` | 重新生成 `docs/README.md` 的标记块与 `docs/notes/timeline.md` | `--apply`、`--force-index`、`--json` |
+
+## 生成文件的边界
+
+`docs/README.md` 只有 `<!-- project-docs:index:start -->` 与 `<!-- project-docs:index:end -->` 之间归脚本管，块外可以手写。没有标记的文件视为手写：`index` 跳过并以 note 报告，`scaffold` 列成 `skip`；确认要接管再加 `--force-index`。`docs/notes/timeline.md` 是纯生成视图，不要手改。
+
+标题匹配会忽略编号（`## 1. 文档地图与按需取用` 也算文档地图），所以同时存在“文档地图”和“目录结构”两节时会报 `ambiguous-doc-map`；用 `--section "目录结构"` 指明要维护哪一节（按标题原文匹配，忽略编号与标点）。
+
+## 链接与迁移引用
+
+`check` 默认检查根目录与 `docs/` 下的相对链接与图片（跳过外链、锚点、代码块、`docs/archive/`）：坏链是 warning，`--strict` 下是 error。`apply` 不修改链接，只在计划里列出受影响的引用，并在 `--apply` 时写 `docs/.migration-refs.json`（`file:line`、旧目标、应改成什么），同时打印保留 git 历史时可改用的 `git mv` 命令。
+
+## 布局声明
+
+`docs/.docs-layout.json`（或根目录同名文件）声明本仓偏差，缺失时与默认骨架一致：
+
+```json
+{
+  "version": 1,
+  "roles": { "conventions": "knowledge-base" },
+  "skip": ["deploy"],
+  "extra": [{ "dir": "plans", "title": "路线图", "purpose": "当前进度与待办", "not": "设计细节" }]
+}
+```
+
+`roles` 不能改名 `deploy`／`notes`／`archive`（脚本按固定路径使用）；不需要就 `skip`。`extra` 会进文档地图与索引。
+
+## 自测
+
+改完脚本跑一遍回归夹具（自动建临时仓库，不碰当前目录）：
+
+```sh
+node scripts/selftest.mjs
+```
 
 ## 退出码
 
-`0` 无问题；`1` 有 error 或执行失败；`2` 用法错误（目录不存在、开关冲突、计划不合法）。
+`0` 无问题；`1` 有 error 或执行失败；`2` 用法错误（目录不存在、开关冲突、计划文件缺失或为空）。
 
 ## 根类型与两个开关
 

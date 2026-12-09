@@ -34,7 +34,9 @@ inventory  →  docs/.migration-plan.json  →  apply --plan  →  extract
 
 - 校验：`from` 存在、`to` 不存在、路径不逃出根、无重复目标；
 - 执行：复制 → 比对字节 → 源文件移入 `docs/archive/.migrated-<时间戳>/`（**不删除**）；
-- 记录：`docs/.migration-log.jsonl` 每条一行；`docs/.undo.ps1` 是逆序还原脚本；
+- 记录：`docs/.migration-log.jsonl` 每条一行；`docs/.undo.ps1` 与 `docs/.undo.sh` 是逆序还原脚本（先看一眼再执行）；
+- 引用：计划里列出指向被搬文件的相对链接；`--apply` 时写 `docs/.migration-refs.json`（`file:line`、旧引用、应改成什么）。**脚本不改链接**，改完用 `check` 复验；
+- git 历史：`apply` 是复制 + 归档，不跑 git。要保留 `git log --follow` 就按计划里打印的 `git mv` 手工搬，二者择一；
 - 拒绝条件：git 仓库工作区不干净（先提交或 `--allow-dirty`）；非 git 根必须 `--allow-dirty`；
 - 失败：立即停止、保留现场、不自动回滚。
 

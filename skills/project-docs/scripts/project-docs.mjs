@@ -24,23 +24,25 @@ import {
 import {
   agentsTemplate,
   classify,
-  DOC_DIR_NAMES,
-  DOC_DIRS,
+  duplicateHeadings,
   findSection,
+  findSectionByHeading,
   insertSection,
+  mergeIndex,
   noteFiles,
-  parseFrontmatter,
+  readLayout,
   readmeTemplate,
   renderDocMap,
-  renderIndex,
   renderSubprojects,
   renderTimeline,
   replaceSectionBody,
+  resolveDocDirs,
   scratchTemplate,
   SECTION_NAMES,
   suggestDir,
   timelinePath,
 } from './lib/docs.mjs'
+import { brokenLinks, movedFileReferences } from './lib/links.mjs'
 import {
   detectRoot,
   gitState,
@@ -58,6 +60,8 @@ const SECTION_MARKER = '| 目录 | 放什么 | 不该放 |'
 const BOOLEAN_FLAGS = [
   'apply',
   'no-docs',
+  'no-links',
+  'force-index',
   'force-section',
   'strict',
   'tracked',
@@ -72,15 +76,17 @@ const BOOLEAN_FLAGS = [
 function usage() {
   return `project-docs — 项目文档骨架
 
-  node scripts/project-docs.mjs check <dir> [--strict] [--tracked] [--new-repo|--scratch] [--json]
-  node scripts/project-docs.mjs scaffold <dir> [--apply] [--no-docs] [--force-section] [--new-repo|--scratch] [--json]
+  node scripts/project-docs.mjs check <dir> [--strict] [--tracked] [--no-links] [--section "<标题>"] [--new-repo|--scratch] [--json]
+  node scripts/project-docs.mjs scaffold <dir> [--apply] [--no-docs] [--section "<标题>"] [--force-section] [--force-index] [--new-repo|--scratch] [--json]
   node scripts/project-docs.mjs inventory <dir> [--new-repo|--scratch] [--json]
   node scripts/project-docs.mjs apply <dir> --plan <file> [--apply] [--allow-dirty] [--json]
   node scripts/project-docs.mjs extract <dir> [--from-children] [--apply] [--min N] [--json]
-  node scripts/project-docs.mjs index <dir> [--apply] [--json]
+  node scripts/project-docs.mjs index <dir> [--apply] [--force-index] [--json]
 
 根类型：repo / docs-repo / workspace / repo-pending（无 .git 但属在建项目）/ scratch（素材目录）
 会话里用户刚说要新建仓库时传 --new-repo；素材目录被误判时传 --scratch。
+布局偏差写 docs/.docs-layout.json（roles / skip / extra），缺失时按默认骨架。
+check 默认校验相对链接；--no-links 跳过。docs/README.md 只在 project-docs:index 标记块内生成。
 
 所有写操作默认 dry-run；技能从不执行任何 git 写命令。`
 }
@@ -108,6 +114,10 @@ function sectionEqual(current, expected) {
   return normalize(current) === normalize(expected)
 }
 
+function locateSection(text, args) {
+  return args.section ? findSectionByHeading(text, String(args.section)) : findSection(text, SECTION_NAMES)
+}
+
 // ---------------------------------------------------------------------------
 // check
 // ---------------------------------------------------------------------------
@@ -116,6 +126,8 @@ function checkCommand(project, args) {
   const issues = []
   const push = (level, code, message) => issues.push({ level, code, message })
   const markers = projectRootMarkers(project.root)
+  const layout = readLayout(project.root)
+  for (const error of layout.errors) push('error', 'layout-invalid', error)
 
   if (project.type === 'scratch') {
     push('info', 'scratch-root', `按素材/临时目录处理（${project.reason}）；若这是要建仓的新项目，加 --new-repo`)
@@ -133,8 +145,10 @@ function checkCommand(project, args) {
   }
 
   if (markers.hasDocs) {
-    for (const dir of DOC_DIRS) {
-      if (!isDir(join(project.root, 'docs', dir.name))) push('warning', 'missing-doc-dir', `缺少 docs/${dir.name}/`)
+    const missingDirs = resolveDocDirs(project.root).entries.filter((dir) => !isDir(join(project.root, 'docs', dir.name)))
+    for (const dir of missingDirs) push('warning', 'missing-doc-dir', `缺少 docs/${dir.name}/`)
+    if (layout.status === 'none' && missingDirs.length >= 2) {
+      push('info', 'layout-hint', '目录名与默认骨架不同？写 docs/.docs-layout.json 声明 roles / skip / extra，可消除这类缺目录提示。')
     }
     if (!exists(join(project.root, 'docs', 'README.md'))) push('warning', 'missing-doc-index', '缺少 docs/README.md，运行 index --apply')
   }
@@ -147,9 +161,10 @@ function checkCommand(project, args) {
 
   if (markers.hasAgents) {
     const text = readText(join(project.root, 'AGENTS.md')) ?? ''
-    const found = findSection(text, SECTION_NAMES)
+    const found = locateSection(text, args)
     if (found.status === 'none') {
-      push(args.strict ? 'error' : 'warning', 'missing-doc-map', 'AGENTS.md 没有“文档地图”一节')
+      if (args.section) push('error', 'section-not-found', `AGENTS.md 没有标题为“${args.section}”的一节`)
+      else push(args.strict ? 'error' : 'warning', 'missing-doc-map', 'AGENTS.md 没有“文档地图”一节')
     } else if (found.status === 'many') {
       push('error', 'ambiguous-doc-map', `AGENTS.md 有多节候选：${found.headings.join('、')}，用 --section 指定`)
     } else {
@@ -161,9 +176,14 @@ function checkCommand(project, args) {
     if (!/^##\s+(子项目|subprojects?)/im.test(text) && (project.type === 'docs-repo' || project.type === 'workspace')) {
       push('warning', 'missing-subprojects', '含内嵌仓库但 AGENTS.md 没有“子项目”一节')
     }
+    const duplicates = duplicateHeadings(text)
+    if (duplicates.length) {
+      push(args.strict ? 'error' : 'warning', 'duplicate-heading', `AGENTS.md 有重复的二级标题：${duplicates.join('、')}`)
+    }
   }
 
-  checkTimeline(project, args, push)
+  if (!layout.skip.includes('notes')) checkTimeline(project, args, push)
+  if (!args['no-links']) checkLinks(project, args, push)
 
   if (project.type === 'docs-repo' || project.type === 'workspace') {
     const coverage = ignoreCoverage(project.root, project.embedded)
@@ -191,7 +211,7 @@ function checkCommand(project, args) {
   }
 
   checkWorkflows(project, push)
-  checkDeployDocs(project, push)
+  if (!layout.skip.includes('deploy')) checkDeployDocs(project, push)
 
   const todo = join(project.root, 'docs', '.extract-todo.md')
   if (exists(todo)) {
@@ -238,6 +258,32 @@ function checkTimeline(project, args, push) {
   }
   if ((readText(tlPath) ?? '') !== renderTimeline(project.root)) {
     push(level, 'timeline-drift', '时间线与 note 的 date 不一致，运行 index --apply')
+  }
+}
+
+/** Root Markdown plus docs/, minus hidden trees and docs/archive (old links rot by design). */
+function markdownFilesForLinks(root) {
+  const files = []
+  const add = (path) => {
+    const rel = relPosix(root, path)
+    if (rel.split('/').some((part) => part.startsWith('.'))) return
+    if (rel.startsWith('docs/archive/')) return
+    files.push({ path, rel })
+  }
+  for (const file of listFiles(root)) if (file.name.endsWith('.md')) add(file.path)
+  const docsDir = join(root, 'docs')
+  if (isDir(docsDir)) {
+    for (const file of listFiles(docsDir, { recursive: true, maxDepth: 5 })) {
+      if (file.name.endsWith('.md')) add(file.path)
+    }
+  }
+  return files
+}
+
+/** Relative links are exactly what a docs reorganization breaks, so lint them by default. */
+function checkLinks(project, args, push) {
+  for (const link of brokenLinks(markdownFilesForLinks(project.root))) {
+    push(args.strict ? 'error' : 'warning', 'broken-link', `${link.file.rel}:${link.line} 相对链接不存在：${link.raw}`)
   }
 }
 
@@ -339,14 +385,24 @@ function scaffoldCommand(project, args) {
   const target = project.type
 
   if (withDocs) {
-    for (const dir of DOC_DIRS) {
+    for (const dir of resolveDocDirs(project.root).entries) {
       const path = join(project.root, 'docs', dir.name)
       if (!isDir(path)) actions.push({ kind: 'mkdir', path, detail: `docs/${dir.name}/` })
     }
     const indexPath = join(project.root, 'docs', 'README.md')
-    const rendered = renderIndex(project.root)
-    if (!exists(indexPath)) actions.push({ kind: 'write', path: indexPath, content: rendered, detail: 'docs/README.md（索引）' })
-    else if ((readText(indexPath) ?? '') !== rendered) actions.push({ kind: 'write', path: indexPath, content: rendered, detail: 'docs/README.md（刷新索引）' })
+    const index = mergeIndex(readText(indexPath), project.root)
+    if (index.status === 'create') {
+      actions.push({ kind: 'write', path: indexPath, content: index.content, detail: 'docs/README.md（索引）' })
+    } else if (index.status === 'update' || index.status === 'upgrade') {
+      const detail = index.status === 'upgrade' ? 'docs/README.md（升级为标记块索引）' : 'docs/README.md（刷新索引块）'
+      actions.push({ kind: 'write', path: indexPath, content: index.content, detail })
+    } else if (index.status === 'unmarked') {
+      if (args['force-index']) {
+        actions.push({ kind: 'write', path: indexPath, content: index.content, detail: 'docs/README.md（--force-index 覆盖）' })
+      } else {
+        actions.push({ kind: 'skip', path: indexPath, detail: 'docs/README.md 是手写的，跳过（加 --force-index 接管）' })
+      }
+    }
 
     const tlPath = timelinePath(project.root)
     const tlRendered = renderTimeline(project.root)
@@ -356,13 +412,17 @@ function scaffoldCommand(project, args) {
 
   const agentsPath = join(project.root, 'AGENTS.md')
   const agentsText = readText(agentsPath)
-  const templateArgs = { name: basename(project.root), type: target, embedded: project.embedded }
+  const templateArgs = { name: basename(project.root), type: target, embedded: project.embedded, root: project.root }
   if (agentsText === undefined) {
     const template = target === 'scratch' ? scratchTemplate(templateArgs) : agentsTemplate(templateArgs)
     actions.push({ kind: 'write', path: agentsPath, content: template, detail: 'AGENTS.md（新建）' })
   } else {
     const expected = renderDocMap(project.root)
-    const found = findSection(agentsText, SECTION_NAMES)
+    const found = locateSection(agentsText, args)
+    if (args.section && found.status === 'none') {
+      fail(`拒绝执行：AGENTS.md 找不到标题为“${args.section}”的一节。`)
+      return 2
+    }
     if (found.status === 'many') {
       fail(`拒绝执行：AGENTS.md 有多个候选节（${found.headings.join('、')}），请用 --section "<标题>" 指定。`)
       return 2
@@ -419,13 +479,18 @@ function scaffoldCommand(project, args) {
 
   reportActions(project, actions, args, 'scaffold')
   if (actions.length === 0) return 0
+  const pending = actions.filter((action) => action.kind !== 'skip')
+  if (pending.length === 0) {
+    if (args.apply) out('\n没有需要写入的改动（跳过项见上表）。')
+    return 0
+  }
   if (!args.apply) {
     out('\n这是 dry-run。确认后加 --apply。')
     return 0
   }
-  for (const action of actions) {
+  for (const action of pending) {
     if (action.kind === 'mkdir') ensureDir(action.path)
-    else writeText(action.path, action.content)
+    else if (action.kind === 'write') writeText(action.path, action.content)
   }
   out('\n已写入。下一步：node scripts/project-docs.mjs check <dir>')
 
@@ -603,12 +668,62 @@ function applyCommand(project, args) {
     }
   }
 
+  // Links are the first thing a reorganization breaks. Report them (never rewrite):
+  // the migration plan is allowed to be wrong about prose, not to silently rot it.
+  const remap = new Map(normalized.filter((item) => item.to).map((item) => [item.from, item.to]))
+  const removed = normalized.filter((item) => item.action !== 'copy')
+  const references = movedFileReferences(markdownFilesForLinks(project.root), removed)
+    .map((reference) => {
+      const newFile = remap.get(reference.file.path) ?? reference.file.path
+      const newTarget = reference.move.to
+      return {
+        file: relPosix(project.root, newFile),
+        line: reference.line,
+        target: reference.raw,
+        from: relPosix(project.root, reference.move.from),
+        to: newTarget ? relPosix(project.root, newTarget) : null,
+        expected: newTarget ? toPosix(relative(dirname(newFile), newTarget)) : null,
+      }
+    })
+    .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)
+  const gitHints = git
+    ? removed.filter((item) => item.to).map((item) => `git mv -- "${relPosix(project.root, item.from)}" "${relPosix(project.root, item.to)}"`)
+    : []
+
   if (args.json) {
-    emit(JSON.stringify({ command: 'apply', root: project.root, type: project.type, reason: project.reason, applied: Boolean(args.apply), plan: normalized.map((item) => ({ action: item.action, from: relPosix(project.root, item.from), to: item.to ? relPosix(project.root, item.to) : null })) }, null, 2))
+    emit(
+      JSON.stringify(
+        {
+          command: 'apply',
+          root: project.root,
+          type: project.type,
+          reason: project.reason,
+          applied: Boolean(args.apply),
+          plan: normalized.map((item) => ({ action: item.action, from: relPosix(project.root, item.from), to: item.to ? relPosix(project.root, item.to) : null })),
+          gitMoveHints: gitHints,
+          references,
+        },
+        null,
+        2,
+      ),
+    )
     if (!args.apply) return 0
   } else {
     out(`\n${project.root}  迁移 ${normalized.length} 项${args.apply ? '（--apply）' : '（dry-run）'}\n`)
     out(renderTable(['动作', '从', '到'], normalized.map((item) => [item.action, relPosix(project.root, item.from), item.to ? relPosix(project.root, item.to) : '（归档）'])))
+    if (references.length) {
+      out('\n引用待改（apply 只报告，不改链接）：')
+      out(
+        renderTable(
+          ['位置', '引用', '应改为'],
+          references.map((reference) => [`${reference.file}:${reference.line}`, reference.target, reference.expected ?? '（已归档，人工处理）']),
+        ),
+      )
+    }
+    if (gitHints.length) {
+      out('\n如需保留 git 历史，别用 apply 搬这些文件，改手工执行（二者择一）：')
+      for (const hint of gitHints) out(`  ${hint}`)
+    }
   }
 
   if (!args.apply) {
@@ -650,8 +765,33 @@ function applyCommand(project, args) {
     undo.push('')
   }
   writeText(join(project.root, 'docs', '.undo.ps1'), undo.join('\n'))
-  out(`\n完成 ${done.length} 项。日志：docs/.migration-log.jsonl，回滚：docs/.undo.ps1（先看一眼再执行）。`)
+  writeText(join(project.root, 'docs', '.undo.sh'), renderUndoShell(done))
+  saveJson(join(project.root, 'docs', '.migration-refs.json'), {
+    version: 1,
+    at: iso(),
+    moves: normalized.map((item) => ({ from: relPosix(project.root, item.from), to: item.to ? relPosix(project.root, item.to) : null })),
+    references,
+  })
+  out(`\n完成 ${done.length} 项。日志：docs/.migration-log.jsonl，回滚：docs/.undo.ps1 或 docs/.undo.sh。`)
+  if (references.length) {
+    out(`有 ${references.length} 处相对链接要跟着改，清单：docs/.migration-refs.json`)
+    out('改完跑一次 check（默认含链接校验）确认。')
+  }
   return 0
+}
+
+function renderUndoShell(done) {
+  const quote = (value) => `'${value.replace(/'/g, `'\\''`)}'`
+  const lines = ['#!/bin/sh', '# 由 project-docs 生成：逆序还原本次迁移', 'set -eu', '']
+  for (const item of done.slice().reverse()) {
+    if (item.to) lines.push(`rm -f -- ${quote(toPosix(item.to))}`)
+    if (item.archivedTo) {
+      lines.push(`mkdir -p -- ${quote(toPosix(dirname(item.from)))}`)
+      lines.push(`mv -f -- ${quote(toPosix(item.archivedTo))} ${quote(toPosix(item.from))}`)
+    }
+    lines.push('')
+  }
+  return lines.join('\n')
 }
 
 function assertInsideSafe(root, value, errors, index, field) {
@@ -775,14 +915,33 @@ function extractCommand(project, args) {
 // ---------------------------------------------------------------------------
 
 function indexCommand(project, args) {
-  const planFiles = () =>
-    [
-      { path: join(project.root, 'docs', 'README.md'), rel: 'docs/README.md', content: renderIndex(project.root) },
-      { path: timelinePath(project.root), rel: 'docs/notes/timeline.md', content: renderTimeline(project.root) },
-    ].map((file) => {
-      const current = readText(file.path)
-      return { ...file, exists: current !== undefined, changed: current !== file.content }
-    })
+  const planFiles = () => {
+    const indexPath = join(project.root, 'docs', 'README.md')
+    const index = mergeIndex(readText(indexPath), project.root)
+    const force = Boolean(args['force-index'])
+    const indexFile = {
+      path: indexPath,
+      rel: 'docs/README.md',
+      exists: exists(indexPath),
+      status: index.status,
+      content: index.content,
+      changed: index.status !== 'unchanged' && (index.status !== 'unmarked' || force),
+      skipped: index.status === 'unmarked' && !force,
+    }
+    const tlPath = timelinePath(project.root)
+    const tlContent = renderTimeline(project.root)
+    const tlCurrent = readText(tlPath)
+    const tlFile = {
+      path: tlPath,
+      rel: 'docs/notes/timeline.md',
+      exists: tlCurrent !== undefined,
+      status: tlCurrent === undefined ? 'create' : tlCurrent === tlContent ? 'unchanged' : 'update',
+      content: tlContent,
+      changed: tlCurrent !== tlContent,
+      skipped: false,
+    }
+    return [indexFile, tlFile]
+  }
   const emitJson = (files, applied, note) =>
     emit(
       JSON.stringify(
@@ -793,7 +952,7 @@ function indexCommand(project, args) {
           reason: project.reason,
           changed: files.some((file) => file.changed),
           applied,
-          files: files.map((file) => ({ path: file.rel, exists: file.exists, changed: file.changed })),
+          files: files.map((file) => ({ path: file.rel, status: file.status, exists: file.exists, changed: file.changed, skipped: file.skipped })),
           ...(note ? { note } : {}),
         },
         null,
@@ -809,16 +968,21 @@ function indexCommand(project, args) {
 
   const files = planFiles()
   const pending = files.filter((file) => file.changed)
+  const skipped = files.filter((file) => file.skipped)
+  const skipNote = skipped.length
+    ? 'docs/README.md 没有 project-docs:index 标记块（看起来是手工维护的），已跳过；要接管加 --force-index。'
+    : null
   if (pending.length === 0) {
-    if (args.json) emitJson(files, false, 'up-to-date')
-    else out('\n索引与时间线都已是最新。')
+    if (args.json) emitJson(files, false, skipNote ? 'index-skipped' : 'up-to-date')
+    else out(`\n${skipNote ?? '索引与时间线都已是最新。'}`)
     return 0
   }
   if (args.json) {
-    emitJson(files, Boolean(args.apply))
+    emitJson(files, Boolean(args.apply), skipNote ? 'index-skipped' : undefined)
   } else {
     out(`\n${project.root}  待更新 ${pending.length} 个生成文件${args.apply ? '（--apply）' : '（dry-run）'}\n`)
     out(renderTable(['文件', '状态'], pending.map((file) => [file.rel, file.exists ? '需要刷新' : '缺失'])))
+    if (skipNote) out(`\n${skipNote}`)
   }
   if (!args.apply) {
     out('确认后加 --apply。')

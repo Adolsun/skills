@@ -13,7 +13,7 @@ npx skills add Adolsun/skills -g -y
 
 # 更新 / 锁版本
 npx skills update project-docs
-npx skills add Adolsun/skills@v1.1.0 --skill project-docs -g -y
+npx skills add Adolsun/skills@v1.2.0 --skill project-docs -g -y
 ```
 
 也可以手动克隆：
@@ -38,9 +38,9 @@ Test-Path ~\.agents\skills\project-docs   # True
 
 # project-docs
 
-给项目搭一套能被任何 agent 读懂的文档骨架：根 `AGENTS.md`、`README.md`、`docs/` 按作用类型分区，外加一条从笔记 frontmatter 派生的时间线。用于两个时刻——**新项目从零建骨架**、**接手老项目把散落的文档归一**。
+给项目搭一套能被任何 agent 读懂的文档骨架：根 `AGENTS.md`、`README.md`、`docs/` 按作用类型分区，外加一条从笔记 frontmatter 派生的时间线。用于三个时刻——**新项目从零建骨架**、**接手老项目把散落的文档归一**、**已有文档只是要重组或体检**。
 
-A project-documentation scaffold for coding agents: one `AGENTS.md`, one `README.md`, a typed `docs/` tree, and a timeline derived from note frontmatter. Scaffold a new project, or normalize an existing one whose docs are scattered and whose memory lives in a product-private directory (e.g. WorkBuddy's `.workbuddy/memory/`).
+A project-documentation scaffold for coding agents: one `AGENTS.md`, one `README.md`, a typed `docs/` tree, and a timeline derived from note frontmatter. It also lints relative links, refuses to overwrite hand-written indexes, and can adopt a repository's existing directory names through a small layout file.
 
 ## 用起来
 
@@ -49,6 +49,7 @@ cd ~/.agents/skills/project-docs        # 或任意技能目录
 node scripts/project-docs.mjs check   <项目目录>                  # 只读体检
 node scripts/project-docs.mjs scaffold <项目目录>                 # dry-run 看会建什么
 node scripts/project-docs.mjs scaffold <项目目录> --apply
+node scripts/project-docs.mjs index    <项目目录> --apply         # 刷新索引块与时间线
 ```
 
 新项目还没有 `.git` 时，明确告诉它这是要建仓的项目，否则会被判成素材目录：
@@ -77,7 +78,9 @@ node scripts/project-docs.mjs index  <项目目录> --apply
   README.md     30 秒上手，深度内容只链接
   .gitignore    内嵌仓库目录、构建产物、私有目录
   docs/
-    README.md   索引（生成）
+    README.md   索引（只在标记块内生成）
+    .docs-layout.json  可选：角色改名、N/A、额外目录
+    status/       当前状态、待办、缺陷
     design/       为什么这样设计
     deploy/       怎么发、怎么回滚、触发条件
     guide/        怎么用
@@ -90,11 +93,31 @@ node scripts/project-docs.mjs index  <项目目录> --apply
 
 时间线是**视图**，不是第四个真源：事实写在 note 里，`index` 从 `date:` / `phase:` 派生时间线，不手改。
 
+`docs/README.md` 只有 `project-docs:index` 标记块内由脚本生成；块外可以手写，没有标记的文件默认拒绝覆盖（`--force-index` 才接管）。
+
+## 体检与布局
+
+`check` 除结构与时间线外，还校验根目录与 `docs/` 下的相对链接和图片（外链、锚点、代码块、`docs/archive/` 除外）；`--strict` 把漂移、缺日期、坏链接升为 error。要搬文件时用 `inventory` + `apply`：`apply` 会列出受影响的引用，`--apply` 时写 `docs/.migration-refs.json`，并生成 `.undo.ps1` 与 `.undo.sh`。它不修改链接，也不跑 git。
+
+已有仓库不想改目录名时，写 `docs/.docs-layout.json`：
+
+```json
+{
+  "version": 1,
+  "roles": { "conventions": "knowledge-base" },
+  "skip": ["deploy"],
+  "extra": [{ "dir": "plans", "title": "路线图", "purpose": "当前进度、待办与缺陷", "not": "设计细节" }]
+}
+```
+
+缺失时行为与默认骨架完全一致；`deploy`／`notes`／`archive` 不能改名（脚本按固定路径使用）。
+
 ## 安全边界
 
 - 所有写操作默认 dry-run，必须显式 `--apply`；
 - **不执行任何 git 写命令**：`git init` / `add` / `commit` / `push` 只打印给你；
 - 不删除源文件：迁移是"复制 → 校验字节 → 归档源"，记忆抽取的原文进 `docs/archive/`；
+- 不覆盖手写内容：索引只写标记块，`AGENTS.md` 的文档地图要 `--force-section` 才重写；
 - 不改 CI：`.github/workflows` 只读、只校验（例如非根目录的 workflow 永远不会触发、部署 workflow 缺 `paths`）；
 - 文档里不写凭据，导入时对疑似密钥做遮盖。
 
@@ -105,7 +128,7 @@ node scripts/project-docs.mjs index  <项目目录> --apply
 ## 要求
 
 - Node.js ≥ 18，零第三方依赖；
-- Windows / macOS / Linux 均可（迁移回滚脚本生成 `.undo.ps1`）。
+- Windows / macOS / Linux 均可（迁移回滚脚本同时生成 `.undo.ps1` 与 `.undo.sh`）。
 
 ## 仓库结构
 
@@ -114,7 +137,8 @@ skills/project-docs/
   SKILL.md              技能入口（frontmatter + 何时用 + 铁律）
   references/           目录准入、部署校验、接手流程、命令参考
   scripts/project-docs.mjs      单入口，六个子命令
-  scripts/lib/          根类型、文档生成、时间线、通用工具
+  scripts/selftest.mjs          回归测试，自动建临时仓库
+  scripts/lib/          根类型、文档生成、时间线、链接校验、通用工具
 ```
 
 ## License

@@ -1,18 +1,19 @@
 ---
 name: project-docs
-description: Use when a project or repository has no documentation layout yet (no AGENTS.md, no docs tree) and needs one scaffolded, or when taking over an existing project whose docs are scattered across the root and whose memory lives in a product-private directory. 初始化项目文档、搭建 AGENTS.md 与 docs 目录骨架、接手项目后整理文档、把 .workbuddy 等私有记忆提取进文档体系、检查文档结构是否漂移、校验工作区里多个子仓库的 CI 与部署文档是否对应。Creates AGENTS.md, README skeleton, docs/ taxonomy, .gitignore coverage for embedded repos; dry-run by default and never runs git write commands.
+description: Use when a project or repository has no documentation layout yet (no AGENTS.md, no docs tree) and needs one scaffolded, when taking over an existing project whose docs are scattered across the root and whose memory lives in a product-private directory, or when existing docs need reorganizing and link/structure linting. 初始化项目文档、搭建 AGENTS.md 与 docs 目录骨架、接手项目后整理文档、把 .workbuddy 等私有记忆提取进文档体系、检查文档结构与相对链接是否漂移、按 .docs-layout.json 适配已有目录、校验工作区里多个子仓库的 CI 与部署文档是否对应。Creates AGENTS.md, README skeleton, docs/ taxonomy, .gitignore coverage for embedded repos; lints relative links; dry-run by default and never runs git write commands.
 ---
 
 # project-docs
 
-把项目的文档结构收敛成一套可被任何 agent 读懂的骨架：根 `AGENTS.md`（站规 + 文档地图）、`README.md`（30 秒上手）、`docs/` 按作用类型分区，以及为“工作区里挂着多个独立仓库”这种形态准备的 `.gitignore` 覆盖检查与跨仓 CI 校验。
+把项目的文档结构收敛成一套可被任何 agent 读懂的骨架：根 `AGENTS.md`（站规 + 文档地图）、`README.md`（30 秒上手）、`docs/` 按作用类型分区，外加相对链接校验、可选的 `.docs-layout.json` 布局声明，以及为“工作区里挂着多个独立仓库”这种形态准备的 `.gitignore` 覆盖检查与跨仓 CI 校验。
 
 ## 什么时候用
 
-只有两个时间点值得调用：
+三个时间点值得调用：
 
 - **新建／刚 clone／刚 `git init`**：还没有 `AGENTS.md`、没有 `docs/`，先搭骨架；
 - **接手已有项目**：已有零散文档、或有 `.workbuddy/memory/` 这类产品私有记忆，需要归整并抽取。
+- **已有文档、只是要重组或体检**：跑 `check`（默认含相对链接校验）；要搬文件时用 `inventory` + `apply`，`apply` 会回报迁移后需要跟着改的引用。
 
 其余时候用 `check` 看一眼是否漂移就够了，不要每次会话都重跑 `scaffold`。
 
@@ -32,7 +33,7 @@ node <技能目录>/scripts/project-docs.mjs check <项目目录>
 |---|---|
 | 目录准入规则、文档该放哪、判定启发式 | [references/taxonomy.md](references/taxonomy.md) |
 | 部署文档写什么、跨仓 CI 校验哪些项 | [references/deploy.md](references/deploy.md) |
-| 接手流程、迁移计划格式、undo、记忆抽取 | [references/adopt.md](references/adopt.md) |
+| 接手流程、迁移计划格式、引用报告、undo、记忆抽取 | [references/adopt.md](references/adopt.md) |
 | 命令清单与参数 | [references/commands.md](references/commands.md) |
 
 ## 铁律
@@ -43,6 +44,8 @@ node <技能目录>/scripts/project-docs.mjs check <项目目录>
 4. **不改 CI**。workflow 只读、只校验；本技能不生成也不改写任何 `.github/workflows/*.yml`。
 5. **只描述当前状态**。文档写现在是什么，历史留在 git 与 `docs/notes/`。
 6. **不存凭据**。部署文档只写变量名，不写值。
+7. **不覆盖手写内容**。`docs/README.md` 只在 `project-docs:index` 标记块内生成；没有标记就跳过，接管要显式 `--force-index`。
+8. **相对链接只报告不改**。`apply` 输出 `docs/.migration-refs.json`；改不改、怎么改由人决定。
 
 ## 骨架长什么样
 
@@ -52,10 +55,33 @@ node <技能目录>/scripts/project-docs.mjs check <项目目录>
   README.md     30 秒上手，深度内容只链接
   .gitignore    内嵌仓库目录、构建产物、产品私有目录
   docs/
-    README.md   索引，由脚本生成，不手维护
-    design/ deploy/ guide/ reference/ conventions/ notes/ archive/
+    README.md   索引；只在 project-docs:index 标记块内由脚本生成
+    .docs-layout.json   可选：角色改名、N/A、额外目录
+    status/ design/ deploy/ guide/ reference/ conventions/ notes/ archive/
     notes/timeline.md   时间线视图，由 index 生成
 ```
+
+`docs/status/` 放“会变的那部分”：`plan.md`（现在到哪）、`todo.md`（还没做什么）、`defects.md`（待修/不修/已修）。
+
+## 布局偏差
+
+默认八格。成熟仓库已有自己的目录名、或确实不做某一类时，写 `docs/.docs-layout.json`（也可以放根目录），不要为此重排整个 `docs/`：
+
+```json
+{
+  "version": 1,
+  "roles": { "conventions": "knowledge-base" },
+  "skip": ["deploy"],
+  "extra": [
+    { "dir": "plans", "title": "路线图", "purpose": "当前进度、待办与缺陷", "not": "设计细节" }
+  ]
+}
+```
+
+- `roles`：把某个作用换到已有目录；`deploy`／`notes`／`archive` 被脚本按固定路径使用，不能改名，确实不需要就放 `skip`。
+- `skip`：本仓不做这一类——`check` 不再报缺目录，文档地图与索引也不列。
+- `extra`：不属于八格但确实存在的一类，`title`／`purpose`／`not` 会进文档地图与索引。阶段快照（`phaseN-*.md`）这类内容建议放 `extra` 的 `history/`，而不是硬塞进 `notes/` 或 `archive/`。
+- 文件缺失时行为与默认骨架完全一致；声明本身由 `check` 校验，写错角色直接报 error。
 
 ## 时间线
 
@@ -74,7 +100,7 @@ phase: 2-接入               # 可选，阶段标识
 
 时间线只记**判断与结论**，代码怎么变归 `git log`，不要把提交流水抄进文档。`check` 会报缺 `date`、日期格式错、时间线与 note 不一致。
 
-## 四种根
+## 五种根
 
 判定只看文件系统信号，所以“马上要建仓”这种会话里的意图必须显式传入：
 
