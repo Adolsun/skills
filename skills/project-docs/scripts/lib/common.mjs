@@ -15,6 +15,21 @@ export function readText(file) {
   }
 }
 
+export function readBytes(file) {
+  try {
+    return readFileSync(file)
+  } catch {
+    return undefined
+  }
+}
+
+/** Byte-for-byte equality, used after copying a file. Never decode first. */
+export function sameBytes(a, b) {
+  const left = readBytes(a)
+  const right = readBytes(b)
+  return Boolean(left && right && left.equals(right))
+}
+
 export function writeText(file, text) {
   mkdirSync(dirname(file), { recursive: true })
   writeFileSync(file, text, utf8)

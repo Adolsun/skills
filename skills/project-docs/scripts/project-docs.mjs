@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { copyFileSync, renameSync } from 'node:fs'
-import { basename, dirname, join, relative, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import {
   assertInside,
   exists,
@@ -15,6 +15,7 @@ import {
   redact,
   relPosix,
   renderTable,
+  sameBytes,
   saveJson,
   sha256,
   stamp,
@@ -24,6 +25,8 @@ import {
 import {
   agentsTemplate,
   classify,
+  docMapMissingEntries,
+  DOC_MAP_MARKER,
   duplicateHeadings,
   findSection,
   findSectionByHeading,
@@ -42,7 +45,7 @@ import {
   suggestDir,
   timelinePath,
 } from './lib/docs.mjs'
-import { brokenLinks, movedFileReferences } from './lib/links.mjs'
+import { affectedReferences, brokenLinks } from './lib/links.mjs'
 import {
   detectRoot,
   gitState,
@@ -127,6 +130,7 @@ function checkCommand(project, args) {
   const push = (level, code, message) => issues.push({ level, code, message })
   const markers = projectRootMarkers(project.root)
   const layout = readLayout(project.root)
+  const layoutInvalid = layout.status === 'invalid'
   for (const error of layout.errors) push('error', 'layout-invalid', error)
 
   if (project.type === 'scratch') {
@@ -145,12 +149,14 @@ function checkCommand(project, args) {
   }
 
   if (markers.hasDocs) {
-    const missingDirs = resolveDocDirs(project.root).entries.filter((dir) => !isDir(join(project.root, 'docs', dir.name)))
-    for (const dir of missingDirs) push('warning', 'missing-doc-dir', `缺少 docs/${dir.name}/`)
-    if (layout.status === 'none' && missingDirs.length >= 2) {
-      push('info', 'layout-hint', '目录名与默认骨架不同？写 docs/.docs-layout.json 声明 roles / skip / extra，可消除这类缺目录提示。')
+    if (!layoutInvalid) {
+      const missingDirs = resolveDocDirs(project.root).entries.filter((dir) => !isDir(join(project.root, 'docs', dir.name)))
+      for (const dir of missingDirs) push('warning', 'missing-doc-dir', `缺少 docs/${dir.name}/`)
+      if (layout.status === 'none' && missingDirs.length >= 2) {
+        push('info', 'layout-hint', '目录名与默认骨架不同？写 docs/.docs-layout.json 声明 roles / skip / extra，可消除这类缺目录提示。')
+      }
+      if (!exists(join(project.root, 'docs', 'README.md'))) push('warning', 'missing-doc-index', '缺少 docs/README.md，运行 index --apply')
     }
-    if (!exists(join(project.root, 'docs', 'README.md'))) push('warning', 'missing-doc-index', '缺少 docs/README.md，运行 index --apply')
   }
 
   const rootMarkdown = listFiles(project.root).filter((file) => file.name.endsWith('.md'))
@@ -161,16 +167,23 @@ function checkCommand(project, args) {
 
   if (markers.hasAgents) {
     const text = readText(join(project.root, 'AGENTS.md')) ?? ''
-    const found = locateSection(text, args)
-    if (found.status === 'none') {
-      if (args.section) push('error', 'section-not-found', `AGENTS.md 没有标题为“${args.section}”的一节`)
-      else push(args.strict ? 'error' : 'warning', 'missing-doc-map', 'AGENTS.md 没有“文档地图”一节')
-    } else if (found.status === 'many') {
-      push('error', 'ambiguous-doc-map', `AGENTS.md 有多节候选：${found.headings.join('、')}，用 --section 指定`)
-    } else {
-      const expected = renderDocMap(project.root)
-      if (!sectionEqual(found.section.text, `## ${found.section.heading}\n\n${expected}`)) {
-        push(args.strict ? 'error' : 'warning', 'doc-map-drift', 'AGENTS.md 的文档地图与 docs/ 实际结构不一致')
+    if (!layoutInvalid) {
+      const found = locateSection(text, args)
+      if (found.status === 'none') {
+        if (args.section) push('error', 'section-not-found', `AGENTS.md 没有标题为“${args.section}”的一节`)
+        else push(args.strict ? 'error' : 'warning', 'missing-doc-map', 'AGENTS.md 没有“文档地图”一节')
+      } else if (found.status === 'many') {
+        push('error', 'ambiguous-doc-map', `AGENTS.md 有多节候选：${found.headings.join('、')}，用 --section 指定`)
+      } else {
+        const expected = renderDocMap(project.root)
+        if (found.section.text.includes(DOC_MAP_MARKER)) {
+          const missing = docMapMissingEntries(found.section.text, project.root)
+          if (missing.length) {
+            push(args.strict ? 'error' : 'warning', 'doc-map-missing-dir', `手写文档地图未列出目录：${missing.join('、')}`)
+          }
+        } else if (!sectionEqual(found.section.text, `## ${found.section.heading}\n\n${expected}`)) {
+          push(args.strict ? 'error' : 'warning', 'doc-map-drift', 'AGENTS.md 的文档地图与 docs/ 实际结构不一致')
+        }
       }
     }
     if (!/^##\s+(子项目|subprojects?)/im.test(text) && (project.type === 'docs-repo' || project.type === 'workspace')) {
@@ -183,6 +196,9 @@ function checkCommand(project, args) {
   }
 
   if (!layout.skip.includes('notes')) checkTimeline(project, args, push)
+  else if (exists(timelinePath(project.root))) {
+    push('warning', 'timeline-orphaned', '布局声明跳过了 notes，但 docs/notes/timeline.md 仍存在；删掉它或去掉 skip')
+  }
   if (!args['no-links']) checkLinks(project, args, push)
 
   if (project.type === 'docs-repo' || project.type === 'workspace') {
@@ -380,6 +396,13 @@ function finishCheck(project, issues, args) {
 // ---------------------------------------------------------------------------
 
 function scaffoldCommand(project, args) {
+  const layout = readLayout(project.root)
+  if (layout.status === 'invalid') {
+    fail('拒绝执行：布局声明无效，未做任何改动。')
+    for (const error of layout.errors) fail(`  - ${error}`)
+    fail('先修 docs/.docs-layout.json，或删掉它回到默认骨架。')
+    return 2
+  }
   const actions = []
   const withDocs = !args['no-docs']
   const target = project.type
@@ -404,10 +427,12 @@ function scaffoldCommand(project, args) {
       }
     }
 
-    const tlPath = timelinePath(project.root)
-    const tlRendered = renderTimeline(project.root)
-    if (!exists(tlPath)) actions.push({ kind: 'write', path: tlPath, content: tlRendered, detail: 'docs/notes/timeline.md（时间线视图）' })
-    else if ((readText(tlPath) ?? '') !== tlRendered) actions.push({ kind: 'write', path: tlPath, content: tlRendered, detail: 'docs/notes/timeline.md（刷新时间线）' })
+    if (!layout.skip.includes('notes')) {
+      const tlPath = timelinePath(project.root)
+      const tlRendered = renderTimeline(project.root)
+      if (!exists(tlPath)) actions.push({ kind: 'write', path: tlPath, content: tlRendered, detail: 'docs/notes/timeline.md（时间线视图）' })
+      else if ((readText(tlPath) ?? '') !== tlRendered) actions.push({ kind: 'write', path: tlPath, content: tlRendered, detail: 'docs/notes/timeline.md（刷新时间线）' })
+    }
   }
 
   const agentsPath = join(project.root, 'AGENTS.md')
@@ -434,12 +459,15 @@ function scaffoldCommand(project, args) {
       notes.push('插入文档地图一节')
     } else {
       const ours = found.section.text.includes(SECTION_MARKER)
+      const marked = found.section.text.includes(DOC_MAP_MARKER)
       const identical = sectionEqual(found.section.text, `## ${found.section.heading}\n\n${expected}`)
-      if (!identical && !ours && !args['force-section']) {
+      if (!identical && !ours && !marked && !args['force-section']) {
         fail(`拒绝执行：AGENTS.md 的“${found.section.heading}”一节不是本技能生成的格式。确认要覆盖请加 --force-section。`)
         return 2
       }
-      if (!identical) {
+      if (!identical && marked && !args['force-section']) {
+        actions.push({ kind: 'skip', path: agentsPath, detail: `AGENTS.md 的“${found.section.heading}”带手写标记，跳过（--force-section 才覆盖）` })
+      } else if (!identical) {
         next = replaceSectionBody(next, found.section, expected)
         notes.push(`重写“${found.section.heading}”一节`)
       }
@@ -672,19 +700,16 @@ function applyCommand(project, args) {
   // the migration plan is allowed to be wrong about prose, not to silently rot it.
   const remap = new Map(normalized.filter((item) => item.to).map((item) => [item.from, item.to]))
   const removed = normalized.filter((item) => item.action !== 'copy')
-  const references = movedFileReferences(markdownFilesForLinks(project.root), removed)
-    .map((reference) => {
-      const newFile = remap.get(reference.file.path) ?? reference.file.path
-      const newTarget = reference.move.to
-      return {
-        file: relPosix(project.root, newFile),
-        line: reference.line,
-        target: reference.raw,
-        from: relPosix(project.root, reference.move.from),
-        to: newTarget ? relPosix(project.root, newTarget) : null,
-        expected: newTarget ? toPosix(relative(dirname(newFile), newTarget)) : null,
-      }
-    })
+  const references = affectedReferences(markdownFilesForLinks(project.root), removed)
+    .map((reference) => ({
+      file: relPosix(project.root, remap.get(reference.file.path) ?? reference.file.path),
+      line: reference.line,
+      target: reference.target,
+      from: relPosix(project.root, reference.from),
+      to: reference.to ? relPosix(project.root, reference.to) : null,
+      expected: reference.expected,
+      archived: reference.archived,
+    }))
     .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line)
   const gitHints = git
     ? removed.filter((item) => item.to).map((item) => `git mv -- "${relPosix(project.root, item.from)}" "${relPosix(project.root, item.to)}"`)
@@ -743,8 +768,7 @@ function applyCommand(project, args) {
     if (item.to) {
       ensureDir(dirname(item.to))
       copyFileSync(item.from, item.to)
-      const sameBytes = sha256(readText(item.from) ?? '') === sha256(readText(item.to) ?? '')
-      if (!sameBytes) {
+      if (!sameBytes(item.from, item.to)) {
         fail(`复制校验失败，已停止：${sourceRel}`)
         return 1
       }
@@ -915,6 +939,14 @@ function extractCommand(project, args) {
 // ---------------------------------------------------------------------------
 
 function indexCommand(project, args) {
+  const layout = readLayout(project.root)
+  if (layout.status === 'invalid') {
+    fail('拒绝执行：布局声明无效，未更新索引。')
+    for (const error of layout.errors) fail(`  - ${error}`)
+    fail('先修 docs/.docs-layout.json，或删掉它回到默认骨架。')
+    return 2
+  }
+  const skipNotes = layout.skip.includes('notes')
   const planFiles = () => {
     const indexPath = join(project.root, 'docs', 'README.md')
     const index = mergeIndex(readText(indexPath), project.root)
@@ -940,7 +972,7 @@ function indexCommand(project, args) {
       changed: tlCurrent !== tlContent,
       skipped: false,
     }
-    return [indexFile, tlFile]
+    return skipNotes ? [indexFile] : [indexFile, tlFile]
   }
   const emitJson = (files, applied, note) =>
     emit(
@@ -974,7 +1006,7 @@ function indexCommand(project, args) {
     : null
   if (pending.length === 0) {
     if (args.json) emitJson(files, false, skipNote ? 'index-skipped' : 'up-to-date')
-    else out(`\n${skipNote ?? '索引与时间线都已是最新。'}`)
+    else out(`\n${skipNote ?? (skipNotes ? '索引已是最新（布局跳过了 notes，不生成时间线）。' : '索引与时间线都已是最新。')}`)
     return 0
   }
   if (args.json) {

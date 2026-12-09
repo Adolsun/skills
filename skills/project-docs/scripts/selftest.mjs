@@ -10,7 +10,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { duplicateHeadings, findSection, mergeIndex, renderDocMap, resolveDocDirs } from './lib/docs.mjs'
+import { classify, duplicateHeadings, findSection, mergeIndex, renderDocMap, resolveDocDirs } from './lib/docs.mjs'
 
 const SCRIPTS = dirname(fileURLToPath(import.meta.url))
 const CLI = join(SCRIPTS, 'project-docs.mjs')
@@ -101,6 +101,7 @@ test('scaffold writes marked index and status dir', () => {
   assert.match(index, /project-docs:index:start/)
   assert.match(index, /project-docs:index:end/)
   assert.match(index, /## status/)
+  assert.match(index, /## notes[\s\S]*?（暂无）\n\n- 时间线/)
   assert.ok(statSync(join(root, 'docs/status')).isDirectory())
   assert.ok(existsSync(join(root, 'docs/notes/timeline.md')))
   const { result: checked, report } = checkJson(root)
@@ -153,6 +154,23 @@ test('index uses purpose and read_when frontmatter', () => {
   assert.match(read(root, 'docs/README.md'), /第一次上手（何时读：环境没配好时）/)
 })
 
+test('marked hand-written doc map skips exact comparison', () => {
+  const root = tempRepo('doc-map')
+  run('scaffold', root, '--apply')
+  const map = (rows) =>
+    `# A\n\n## 文档地图\n\n<!-- project-docs:doc-map -->\n\n| 目录 | 职责 |\n|---|---|\n${rows.map((row) => `| ${row} | x |`).join('\n')}\n`
+  const all = ['status/', 'design/', 'deploy/', 'guide/', 'reference/', 'conventions/', 'notes/', 'archive/']
+  write(root, 'AGENTS.md', map(all))
+  const clean = checkJson(root).report
+  assert.ok(!codes(clean).includes('doc-map-drift'))
+  assert.ok(!codes(clean).includes('doc-map-missing-dir'))
+  const scaffold = run('scaffold', root)
+  assert.equal(scaffold.status, 0, scaffold.stderr)
+  assert.match(scaffold.stdout, /带手写标记，跳过/)
+  write(root, 'AGENTS.md', map(all.filter((row) => row !== 'archive/')))
+  assert.ok(codes(checkJson(root).report).includes('doc-map-missing-dir'))
+})
+
 // --- layout ----------------------------------------------------------------
 
 test('layout maps roles, skips dirs, adds extras', () => {
@@ -185,6 +203,39 @@ test('invalid layout is an error', () => {
   const { result, report } = checkJson(root)
   assert.equal(result.status, 1)
   assert.ok(codes(report).includes('layout-invalid'))
+  assert.ok(!codes(report).includes('missing-doc-dir'))
+  assert.ok(!codes(report).includes('doc-map-drift'))
+  assert.equal(run('scaffold', root).status, 2)
+  assert.equal(run('index', root).status, 2)
+})
+
+test('skipping notes also skips the timeline', () => {
+  const root = tempRepo('skip-notes')
+  write(root, 'README.md', '# x\n')
+  write(root, 'docs/.docs-layout.json', JSON.stringify({ version: 1, skip: ['notes'] }))
+  const scaffold = run('scaffold', root, '--apply')
+  assert.equal(scaffold.status, 0, scaffold.stderr)
+  assert.ok(!existsSync(join(root, 'docs/notes')))
+  const index = run('index', root, '--apply')
+  assert.equal(index.status, 0, index.stderr)
+  assert.ok(!existsSync(join(root, 'docs/notes/timeline.md')))
+  write(root, 'docs/notes/timeline.md', '# 时间线\n')
+  assert.ok(codes(checkJson(root).report).includes('timeline-orphaned'))
+})
+
+test('inventory/classify follows the layout mapping', () => {
+  const root = tempRepo('classify-layout')
+  write(root, 'docs/.docs-layout.json', JSON.stringify({
+    version: 1,
+    roles: { conventions: 'knowledge-base' },
+    extra: [{ dir: 'history', title: '历史', purpose: '阶段快照', not: '当前内容' }],
+  }))
+  write(root, 'CONVENTIONS.md', '命名规范、提交规范、编码风格\n')
+  const convention = classify(root, join(root, 'CONVENTIONS.md'))
+  assert.equal(convention.target, 'docs/knowledge-base/CONVENTIONS.md')
+  write(root, 'phase2-design.md', '阶段设计\n')
+  const snapshot = classify(root, join(root, 'phase2-design.md'))
+  assert.equal(snapshot.target, 'docs/history/phase2-design.md')
 })
 
 test('mergeIndex leaves a marked block alone when unchanged', () => {
@@ -230,6 +281,37 @@ test('apply reports references and writes undo.sh', () => {
   assert.equal(guide.to, 'docs/design/old.md')
   assert.equal(guide.expected, '../design/old.md')
   assert.match(read(root, 'docs/.undo.sh'), /mv -f/)
+})
+
+test('apply follows links inside a moved file', () => {
+  const root = tempRepo('apply-source')
+  run('scaffold', root, '--apply')
+  write(root, 'docs/index.md', '[old](old.md)\n')
+  write(root, 'docs/old.md', '# old\n')
+  write(root, 'docs/.migration-plan.json', JSON.stringify([
+    { from: 'docs/index.md', to: 'docs/sub/index.md', action: 'move', reason: '源文件被搬' },
+  ]))
+  const result = run('apply', root, '--apply', '--allow-dirty')
+  assert.equal(result.status, 0, result.stderr)
+  const refs = JSON.parse(read(root, 'docs/.migration-refs.json'))
+  assert.equal(refs.references.length, 1)
+  assert.equal(refs.references[0].file, 'docs/sub/index.md')
+  assert.equal(refs.references[0].expected, '../old.md')
+})
+
+test('apply stays quiet when a directory moves together', () => {
+  const root = tempRepo('apply-together')
+  run('scaffold', root, '--apply')
+  write(root, 'docs/a.md', '[b](b.md)\n')
+  write(root, 'docs/b.md', '# b\n')
+  write(root, 'docs/.migration-plan.json', JSON.stringify([
+    { from: 'docs/a.md', to: 'docs/sub/a.md', action: 'move', reason: '一起搬' },
+    { from: 'docs/b.md', to: 'docs/sub/b.md', action: 'move', reason: '一起搬' },
+  ]))
+  const result = run('apply', root, '--apply', '--allow-dirty')
+  assert.equal(result.status, 0, result.stderr)
+  const refs = JSON.parse(read(root, 'docs/.migration-refs.json'))
+  assert.deepEqual(refs.references, [])
 })
 
 // --- summary ---------------------------------------------------------------

@@ -36,6 +36,8 @@
 - `roles` 只改目录名；`deploy`／`notes`／`archive` 被脚本按固定路径使用，不能改名，不需要就 `skip`。
 - `extra` 里的目录会出现在 AGENTS.md 文档地图和 `docs/README.md` 索引里，`check` 也会要求它存在。
 - 阶段/里程碑快照（`phaseN-*.md`、`milestone-*`）不是设计文档：需要长期保留就声明 `history/` 这类 extra，用完即弃就进 `archive/`。
+- 不想用生成的目录表、而要按文件写职责与“何时读”，在 AGENTS.md 文档地图节里放 `<!-- project-docs:doc-map -->`，`check` 就改查目录覆盖而不是逐字比对。
+- `skip: ["notes"]` 表示不用笔记体系，时间线一并停用。
 
 ## 时间线
 

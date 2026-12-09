@@ -1,5 +1,5 @@
-import { dirname, resolve } from 'node:path'
-import { exists, readText } from './common.mjs'
+import { dirname, relative, resolve } from 'node:path'
+import { exists, readText, toPosix } from './common.mjs'
 
 const SKIP_PROTOCOL = /^[a-z][a-z0-9+.-]*:/i
 
@@ -70,19 +70,42 @@ export function brokenLinks(files) {
 }
 
 /**
- * References that will break once `moves` ({ from, to }) run, so `apply` can hand
- * back a to-do list instead of leaving the reader to grep for them afterwards.
+ * Links whose relative target changes because the containing file, the linked
+ * file, or both move. Only a genuinely different relative path is reported, so
+ * moving a directory together stays quiet; `to: null` means the target is archived.
  */
-export function movedFileReferences(files, moves) {
+export function affectedReferences(files, moves) {
   const byOld = new Map(moves.map((move) => [resolve(move.from), move]))
   const hits = []
   for (const file of files) {
+    const fileMove = byOld.get(resolve(file.path))
+    if (fileMove && !fileMove.to) continue
     const text = readText(file.path) ?? ''
     for (const link of markdownLinks(file.path, text)) {
-      const target = resolve(dirname(file.path), link.path)
-      const move = byOld.get(target)
-      if (move) hits.push({ file, ...link, move })
+      const oldTarget = resolve(dirname(file.path), link.path)
+      const targetMove = byOld.get(oldTarget)
+      if (!fileMove && !targetMove) continue
+      const newFile = fileMove?.to ?? file.path
+      const newTarget = targetMove ? targetMove.to : oldTarget
+      const suffix = linkSuffix(link.raw)
+      const before = `${toPosix(relative(dirname(file.path), oldTarget))}${suffix}`
+      const expected = newTarget ? `${toPosix(relative(dirname(newFile), newTarget))}${suffix}` : null
+      if (before === expected) continue
+      hits.push({
+        file,
+        line: link.line,
+        target: link.raw,
+        from: oldTarget,
+        to: newTarget,
+        expected,
+        archived: Boolean(targetMove && !targetMove.to),
+      })
     }
   }
   return hits
+}
+
+function linkSuffix(raw) {
+  const at = raw.search(/[?#]/)
+  return at === -1 ? '' : raw.slice(at)
 }

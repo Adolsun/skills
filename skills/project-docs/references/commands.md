@@ -19,9 +19,11 @@
 
 标题匹配会忽略编号（`## 1. 文档地图与按需取用` 也算文档地图），所以同时存在“文档地图”和“目录结构”两节时会报 `ambiguous-doc-map`；用 `--section "目录结构"` 指明要维护哪一节（按标题原文匹配，忽略编号与标点）。
 
+`AGENTS.md` 的文档地图也可以手写：在那一节里写 `<!-- project-docs:doc-map -->`，`check` 改为「每个布局目录都出现」的覆盖校验，`scaffold` 跳过、不要求 `--force-section`；没有标记时仍逐字比较生成表。
+
 ## 链接与迁移引用
 
-`check` 默认检查根目录与 `docs/` 下的相对链接与图片（跳过外链、锚点、代码块、`docs/archive/`）：坏链是 warning，`--strict` 下是 error。`apply` 不修改链接，只在计划里列出受影响的引用，并在 `--apply` 时写 `docs/.migration-refs.json`（`file:line`、旧目标、应改成什么），同时打印保留 git 历史时可改用的 `git mv` 命令。
+`check` 默认检查根目录与 `docs/` 下的相对链接与图片（跳过外链、锚点、代码块、`docs/archive/`）：坏链是 warning，`--strict` 下是 error。`apply` 不修改链接，只列出**受搬家影响**的引用——引用方被搬、目标被搬，或两者都搬但相对位置变了；两边一起搬、相对路径不变的不报。`--apply` 时写 `docs/.migration-refs.json`（`file:line`、旧目标、新相对路径），同时打印保留 git 历史时可改用的 `git mv` 命令。
 
 ## 布局声明
 
@@ -37,6 +39,8 @@
 ```
 
 `roles` 不能改名 `deploy`／`notes`／`archive`（脚本按固定路径使用）；不需要就 `skip`。`extra` 会进文档地图与索引。
+
+`skip` 含 `notes` 时，`scaffold`／`index` 不建 `docs/notes/`、不写时间线；若目录里已有 `docs/notes/timeline.md`，`check` 报 `timeline-orphaned`。布局声明无效时 `check` 只报布局错误（不再级联缺目录/漂移），`scaffold`／`index` 直接拒绝执行，避免按默认骨架误建目录。
 
 ## 自测
 

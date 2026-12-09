@@ -42,7 +42,7 @@ node <技能目录>/scripts/project-docs.mjs check <项目目录>
 2. **不做任何 git 写操作**。`git init`、`remote add`、`add`、`commit`、`push` 只打印命令，由人执行。
 3. **不删源文件**。迁移是“复制 → 校验字节 → 归档源”；记忆抽取的原文进 `docs/archive/`。
 4. **不改 CI**。workflow 只读、只校验；本技能不生成也不改写任何 `.github/workflows/*.yml`。
-5. **只描述当前状态**。文档写现在是什么，历史留在 git 与 `docs/notes/`。
+5. **只描述当前状态**。文档写现在是什么，历史留在 git 与 `docs/notes/`；冻结的阶段快照放进声明的 `history/` extra。
 6. **不存凭据**。部署文档只写变量名，不写值。
 7. **不覆盖手写内容**。`docs/README.md` 只在 `project-docs:index` 标记块内生成；没有标记就跳过，接管要显式 `--force-index`。
 8. **相对链接只报告不改**。`apply` 输出 `docs/.migration-refs.json`；改不改、怎么改由人决定。
@@ -79,9 +79,23 @@ node <技能目录>/scripts/project-docs.mjs check <项目目录>
 ```
 
 - `roles`：把某个作用换到已有目录；`deploy`／`notes`／`archive` 被脚本按固定路径使用，不能改名，确实不需要就放 `skip`。
-- `skip`：本仓不做这一类——`check` 不再报缺目录，文档地图与索引也不列。
+- `skip`：本仓不做这一类——`check` 不再报缺目录，文档地图与索引也不列；跳过 `notes` 时 `scaffold`／`index` 都不生成时间线（已有 `timeline.md` 会报 `timeline-orphaned`）。
 - `extra`：不属于八格但确实存在的一类，`title`／`purpose`／`not` 会进文档地图与索引。阶段快照（`phaseN-*.md`）这类内容建议放 `extra` 的 `history/`，而不是硬塞进 `notes/` 或 `archive/`。
 - 文件缺失时行为与默认骨架完全一致；声明本身由 `check` 校验，写错角色直接报 error。
+
+### 手写文档地图
+
+`docs/README.md` 有标记块，`AGENTS.md` 的文档地图也有一个豁免标记。要维护「按文件 + 职责 + 何时读」的地图，在那一节里放：
+
+```md
+## 文档地图
+
+<!-- project-docs:doc-map -->
+
+（手写表格）
+```
+
+带标记时，`check` 只校验布局里的目录都出现在这一节（缺的报 `doc-map-missing-dir`），不再逐字比较；`scaffold` 跳过这一节，除非 `--force-section`。没有标记时维持严格比较。
 
 ## 时间线
 

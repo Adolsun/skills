@@ -263,6 +263,20 @@ export const SECTION_NAMES = ['文档地图', '目录结构', '文档结构', '�
 
 const SECTION_HEADING = '文档地图'
 
+/**
+ * Opt-out for mature repositories that hand-write a per-file map. With this
+ * marker the map is checked for role coverage, not compared against the
+ * generated table; `scaffold` leaves it alone unless --force-section is given.
+ */
+export const DOC_MAP_MARKER = '<!-- project-docs:doc-map -->'
+
+/** Directory names from the resolved layout that the (hand-written) section never mentions. */
+export function docMapMissingEntries(sectionText, root) {
+  return resolveDocDirs(root)
+    .entries.filter((entry) => !sectionText.includes(entry.name))
+    .map((entry) => entry.name)
+}
+
 const HEADING_NUMBER = /^\s*(?:\d{1,2}(?:[.．]\d{1,2})*[.．、)）]|[一二三四五六七八九十]+[、.．])\s*/
 
 /** Heading text without its numbering or trailing punctuation, for comparison only. */
@@ -546,6 +560,8 @@ export function renderIndexBlock(root) {
       : []
     if (files.length === 0) {
       lines.push('（暂无）')
+      // Keep the timeline bullet out of the paragraph above it.
+      if (dir.role === 'notes') lines.push('')
     } else {
       for (const file of files) {
         const rel = relPosix(join(root, 'docs'), file.path)
@@ -637,6 +653,15 @@ export function classify(root, absolutePath) {
   if (inRoot && ROOT_KEEP.test(name)) return { action: 'keep-root', reason: '根目录准入文件' }
   if (!name.endsWith('.md')) return { action: 'leave', reason: '非 Markdown' }
   if (SNAPSHOT_NAME.test(name) || DATED_NAME.test(name)) {
+    if (SNAPSHOT_NAME.test(name)) {
+      const history = resolveDocDirs(root).entries.find(
+        (entry) => entry.extra && /histor|milestone|阶段|历史/i.test(`${entry.name} ${entry.title}`),
+      )
+      if (history) {
+        const target = `docs/${history.name}/${name}`
+        return { action: `move:${target}`, target, reason: '阶段/里程碑快照，归入声明的历史目录', confidence: 0.6 }
+      }
+    }
     return {
       action: 'needs-review',
       reason: '文件名像阶段/日期快照，确认放 docs/notes/、docs/status/ 或 docs/archive/',
@@ -650,8 +675,10 @@ export function classify(root, absolutePath) {
   const regex = KEYWORDS[dir]
   const hits = regex ? (sample.match(new RegExp(regex.source, 'gi')) ?? []).length : 0
   if (hits === 0) return { action: 'needs-review', reason: '没有命中任何类型关键词', confidence: 0.2 }
+  const slot = resolveDocDirs(root).entries.find((entry) => entry.role === dir || entry.name === dir)
+  if (!slot) return { action: 'needs-review', reason: `${dir} 在 .docs-layout.json 中被跳过`, confidence: 0.4 }
   const confidence = hits >= 2 ? 0.8 : 0.6
-  const target = `docs/${dir}/${name}`
+  const target = `docs/${slot.name}/${name}`
   return { action: `move:${target}`, target, reason: `命中 ${hits} 个 ${dir} 关键词`, confidence }
 }
 

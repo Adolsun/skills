@@ -13,7 +13,7 @@ npx skills add Adolsun/skills -g -y
 
 # 更新 / 锁版本
 npx skills update project-docs
-npx skills add Adolsun/skills@v1.2.0 --skill project-docs -g -y
+npx skills add Adolsun/skills@v1.3.0 --skill project-docs -g -y
 ```
 
 也可以手动克隆：
@@ -111,6 +111,8 @@ node scripts/project-docs.mjs index  <项目目录> --apply
 ```
 
 缺失时行为与默认骨架完全一致；`deploy`／`notes`／`archive` 不能改名（脚本按固定路径使用）。
+
+不想用生成的目录表、而要在 `AGENTS.md` 里按文件写职责与「何时读」，在文档地图一节放 `<!-- project-docs:doc-map -->`：`check` 改为校验目录覆盖，`scaffold` 不再要求 `--force-section`。`skip` 里含 `notes` 时不生成时间线。
 
 ## 安全边界
 
