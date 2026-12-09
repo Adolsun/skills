@@ -1,0 +1,59 @@
+# 接手、迁移与记忆抽取
+
+## 四步
+
+```
+inventory  →  docs/.migration-plan.json  →  apply --plan  →  extract
+  （只读）        （人可改）                   （dry-run 默认）    （dry-run 默认）
+```
+
+### 1. inventory
+
+扫三处：根目录文件、全部 `*.md`、各内嵌子仓的 `.workbuddy/memory/*.md` 与 `.github/workflows/*.yml`。输出 `{path, action, target, confidence, reason}`，其中 `action` 取：
+
+| action | 含义 |
+|---|---|
+| `keep-root` | 留在根目录（README/AGENTS/LICENSE/CONTRIBUTING/配置） |
+| `move:<dir>` | 搬进 `docs/<dir>/` |
+| `archive` | 搬进 `docs/archive/` |
+| `leave` | 不处理（二进制、数据、脚本、产物） |
+| `extract` | 私有记忆，交给 `extract` 处理 |
+| `needs-review` | 判不了，等人或 agent 定 |
+
+### 2. 计划文件
+
+`docs/.migration-plan.json`：
+
+```json
+[{ "from": "案件串联正确率-汇报.md", "to": "docs/design/案件串联正确率-汇报.md", "action": "move", "reason": "汇报材料含方案与口径" }]
+```
+
+`from` 相对根，`to` 相对根；同一 `to` 出现两次即拒绝整个计划。
+
+### 3. apply
+
+- 校验：`from` 存在、`to` 不存在、路径不逃出根、无重复目标；
+- 执行：复制 → 比对字节 → 源文件移入 `docs/archive/.migrated-<时间戳>/`（**不删除**）；
+- 记录：`docs/.migration-log.jsonl` 每条一行；`docs/.undo.ps1` 是逆序还原脚本；
+- 拒绝条件：git 仓库工作区不干净（先提交或 `--allow-dirty`）；非 git 根必须 `--allow-dirty`；
+- 失败：立即停止、保留现场、不自动回滚。
+
+### 4. extract
+
+来源：根与每个内嵌子仓的 `.workbuddy/memory/*.md`、`MEMORY.md`（`--from-children` 才扫子仓）。
+
+处理：
+
+1. 规范化（CRLF→LF、去掉 `<!-- RAW_JSON_START` 之后的机器数据）；
+2. 遮盖疑似凭据（`sk-…`、`ghp_…`、`Bearer …`、`"apiKey": "…"`）；
+3. 按内容 sha256 去重，状态写 `docs/.extract-state.json`；
+4. 原文落 `docs/archive/workbuddy/<子仓或 root>/<原名>`；
+5. 生成待整理清单 `docs/.extract-todo.md`：每个文件一行 + 占比 + 建议目标目录，供 agent 蒸馏。
+
+蒸馏是 agent 的工作，按 `taxonomy.md` 归属：规则→`AGENTS.md`、方案→`design/`、步骤与触发→`deploy/`、口径→`reference/`、过程→`notes/`。整理完把 `.extract-todo.md` 清空或删除，`check` 会把非空 todo 报成 warning。
+
+## 什么时候不迁移
+
+- 项目刚建立、根目录只有一两个文件：直接 `scaffold`，别搞迁移；
+- 文档总量 < 5 个 Markdown：手工搬比跑计划快；
+- git 历史敏感（要保留 `git log --follow`）：先 `git mv` 再修正引用，不要让脚本复制。

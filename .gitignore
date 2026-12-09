@@ -1,0 +1,11 @@
+# dependencies (scripts use Node built-ins only; kept for future tooling)
+node_modules/
+
+# local scratch
+tmp/
+*.log
+
+# OS noise
+.DS_Store
+Thumbs.db
+desktop.ini
