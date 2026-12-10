@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { classify, duplicateHeadings, findSection, mergeIndex, renderDocMap, resolveDocDirs } from './lib/docs.mjs'
+import { isDeployWorkflow, parseWorkflow } from './lib/project.mjs'
 
 const SCRIPTS = dirname(fileURLToPath(import.meta.url))
 const CLI = join(SCRIPTS, 'project-docs.mjs')
@@ -430,6 +431,168 @@ test('extract suggestions follow the layout', () => {
   const result = run('extract', root, '--apply')
   assert.equal(result.status, 0, result.stderr)
   assert.match(read(root, 'docs/.extract-todo.md'), /docs\/knowledge-base\//)
+})
+
+// --- real-world shapes (from a 100-repository dogfood run) ------------------
+
+test('README.rst counts as a README and is not duplicated', () => {
+  const root = tempRepo('readme-rst')
+  write(root, 'README.rst', 'Django\n======\n')
+  const { report } = checkJson(root)
+  assert.ok(!codes(report).includes('missing-readme'), JSON.stringify(report.issues))
+  const scaffold = run('scaffold', root, '--apply')
+  assert.equal(scaffold.status, 0, scaffold.stderr)
+  assert.ok(!existsSync(join(root, 'README.md')))
+  assert.equal(read(root, 'README.rst'), 'Django\n======\n')
+})
+
+test('conventional root Markdown stays at the root', () => {
+  const root = tempRepo('root-keep')
+  run('scaffold', root, '--apply')
+  for (const file of ['AUTHORS.md', 'COPYING.md', 'NEWS.md', 'INSTALL.md', 'CLAUDE.md', 'CODE-OF-CONDUCT.md', 'README-zh.md', 'SECURITY.md']) {
+    write(root, file, '# x\n')
+  }
+  const { report } = checkJson(root)
+  const flagged = report.issues.filter((issue) => issue.code === 'root-markdown').map((issue) => issue.message)
+  assert.deepEqual(flagged, [])
+  write(root, 'BENCHMARKS.md', '# 性能对比\n')
+  const benched = checkJson(root).report.issues.find((issue) => issue.code === 'root-markdown' && issue.message.includes('BENCHMARKS'))
+  assert.ok(benched, 'BENCHMARKS.md should still be reported')
+  assert.match(benched.message, /docs\/reference\/BENCHMARKS\.md/)
+})
+
+test("a repo's own Documentation section is neither drift nor overwritten", () => {
+  const root = tempRepo('foreign-doc-section')
+  write(root, 'AGENTS.md', '# Guide\n\n## Testing\n\n- run tests\n\n## Documentation and examples\n\nSee the docs site.\n')
+  const { result, report } = checkJson(root)
+  assert.equal(result.status, 1) // still missing docs/ and doc index, but not drift
+  assert.ok(!codes(report).includes('doc-map-drift'), JSON.stringify(report.issues))
+  assert.ok(codes(report).includes('doc-map-handwritten'))
+  const scaffold = run('scaffold', root, '--apply')
+  assert.equal(scaffold.status, 0, scaffold.stderr)
+  assert.ok(existsSync(join(root, 'docs/README.md')))
+  assert.match(read(root, 'AGENTS.md'), /Documentation and examples\n\nSee the docs site\./)
+  assert.doesNotMatch(read(root, 'AGENTS.md'), /project-docs:doc-map/)
+  const after = checkJson(root).report
+  assert.ok(!codes(after).includes('doc-map-drift'))
+  assert.ok(!codes(after).includes('missing-doc-map'))
+  const forced = run('scaffold', root, '--apply', '--force-section')
+  assert.equal(forced.status, 0, forced.stderr)
+  assert.match(read(root, 'AGENTS.md'), /目录 \| 放什么 \| 不该放/)
+})
+
+test('nested workflows: fixtures and vendored trees are ignored, packages aggregate', () => {
+  const root = tempRepo('nested-wf')
+  run('scaffold', root, '--apply')
+  write(root, 'tests/fixtures/.github/workflows/ci.yml', 'on: [push]\n')
+  write(root, 'vendor/lib/.github/workflows/ci.yml', 'on: [push]\n')
+  write(root, 'packages/app/.github/workflows/close.yml', 'on: [push]\n')
+  const warn = checkJson(root).report
+  const nested = warn.issues.filter((issue) => issue.code === 'nested-workflow')
+  assert.equal(nested.length, 1, JSON.stringify(warn.issues))
+  assert.equal(nested[0].level, 'warning')
+  assert.match(nested[0].message, /packages\/app/)
+  const strict = checkJson(root, '--strict').report
+  assert.equal(strict.issues.find((issue) => issue.code === 'nested-workflow').level, 'error')
+})
+
+test('deploy checks wait for an adopted docs/deploy', () => {
+  const root = tempRepo('deploy-gate')
+  write(root, '.github/workflows/deploy.yml', 'name: Deploy\non:\n  workflow_dispatch:\n')
+  const before = checkJson(root).report
+  assert.ok(!codes(before).some((code) => code.startsWith('deploy-')))
+  run('scaffold', root, '--apply')
+  const after = checkJson(root).report
+  const manual = after.issues.find((issue) => issue.code === 'deploy-manual-trigger')
+  assert.ok(manual, JSON.stringify(after.issues))
+  assert.equal(manual.level, 'info')
+})
+
+test('deploy trigger parsing distinguishes branches, tags and manual runs', () => {
+  assert.equal(parseWorkflow('name: X\non:\n  push:\n    branches: [main]\n').hasPush, true)
+  assert.deepEqual(parseWorkflow('name: X\non:\n  push:\n    branches: [main]\n').branches, ['main'])
+  assert.equal(parseWorkflow('name: X\non:\n  push:\n    tags: ["v*"]\n').hasTags, true)
+  assert.equal(parseWorkflow('name: X\non:\n  workflow_dispatch:\n  release:\n    types: [published]\n').hasRelease, true)
+  // A job or step named push is not a trigger.
+  assert.equal(parseWorkflow('name: X\non:\n  workflow_dispatch:\njobs:\n  push:\n    steps: []\n').hasPush, false)
+  // `paths` inside jobs must not leak into trigger paths.
+  assert.deepEqual(parseWorkflow('name: X\non:\n  workflow_dispatch:\njobs:\n  build:\n    steps:\n      - with:\n          paths: [a]\n').paths, [])
+  assert.equal(isDeployWorkflow({ name: 'Deploy to production' }), true)
+  assert.equal(isDeployWorkflow({ name: 'Publish package' }), true)
+  assert.equal(isDeployWorkflow({ name: 'Release' }), true)
+  assert.equal(isDeployWorkflow({ name: 'Create Release Branch' }), false)
+  assert.equal(isDeployWorkflow({ name: 'Post-Release Automation' }), false)
+  assert.equal(isDeployWorkflow({ name: 'Update release notes' }), false)
+  assert.equal(isDeployWorkflow({ name: 'Prune preview deploys' }), true)
+})
+
+test('deploy paths warning is skipped for tag-only pushes', () => {
+  const root = tempRepo('deploy-tags')
+  write(root, '.github/workflows/publish.yml', 'name: Publish\non:\n  push:\n    tags: ["v*"]\n')
+  run('scaffold', root, '--apply')
+  const { report } = checkJson(root)
+  assert.ok(!codes(report).includes('deploy-no-paths'), JSON.stringify(report.issues))
+  write(root, '.github/workflows/deploy.yml', 'name: Deploy\non:\n  push:\n    branches: [main]\n')
+  assert.ok(codes(checkJson(root).report).includes('deploy-no-paths'))
+})
+
+test('link lint ignores placeholders, ellipses, bare hosts and rustdoc refs', () => {
+  const root = tempRepo('link-noise')
+  run('scaffold', root, '--apply')
+  write(
+    root,
+    'docs/guide/placeholders.md',
+    [
+      '# x',
+      '',
+      '[english](ENGLISH_VERSION_URL)',
+      '[more](...)',
+      '[video](youtube.com/playlist?list=abc)',
+      '[value-macro]: macro@crate::value',
+      '[real](../design/missing.md)',
+      '',
+    ].join('\n'),
+  )
+  const broken = checkJson(root).report.issues.filter((issue) => issue.code === 'broken-link')
+  assert.equal(broken.length, 1, JSON.stringify(broken))
+  assert.match(broken[0].message, /missing\.md/)
+})
+
+test('vendored trees are not scanned for links', () => {
+  const root = tempRepo('link-vendor')
+  run('scaffold', root, '--apply')
+  write(root, '_vendor/lib/README.md', '[x](missing.md)\n')
+  write(root, 'deps/lib/README.md', '[x](missing.md)\n')
+  write(root, 'packages/real/README.md', '[x](missing.md)\n')
+  const broken = checkJson(root).report.issues.filter((issue) => issue.code === 'broken-link')
+  assert.equal(broken.length, 1, JSON.stringify(broken))
+  assert.match(broken[0].message, /packages\/real\/README\.md/)
+})
+
+test('apply resolves a --plan path relative to the project root', () => {
+  const root = tempRepo('apply-plan-path')
+  run('scaffold', root, '--apply')
+  write(root, 'old.md', '# old\n')
+  write(root, 'docs/.migration-plan.json', JSON.stringify([{ from: 'old.md', to: 'docs/design/old.md', action: 'move' }]))
+  // The test process cwd is the skill directory, so only project-root resolution can find it.
+  const dry = run('apply', root, '--plan', 'docs/.migration-plan.json')
+  assert.equal(dry.status, 0, dry.stderr)
+  assert.ok(existsSync(join(root, 'old.md')))
+})
+
+test('tracked leaks are aggregated for a docs repo', () => {
+  const root = tempRepo('tracked-leak')
+  run('scaffold', root, '--apply')
+  for (let i = 0; i < 5; i++) write(root, `src/f${i}.js`, 'x\n')
+  mkdirSync(join(root, 'child'), { recursive: true })
+  writeFileSync(join(root, 'child', '.git'), 'gitdir: ../../.git/modules/child\n')
+  write(root, '.gitignore', 'child/\n')
+  spawnSync('git', ['-C', root, 'add', '-A'], { encoding: 'utf8' })
+  const { report } = checkJson(root, '--tracked')
+  assert.equal(report.type, 'docs-repo')
+  const leaks = report.issues.filter((issue) => issue.code === 'tracked-leak')
+  assert.equal(leaks.length, 1, JSON.stringify(leaks))
+  assert.match(leaks[0].message, /5 个文件/)
 })
 
 // --- summary ---------------------------------------------------------------

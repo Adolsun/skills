@@ -66,7 +66,16 @@ read_when: 第一次上手 / 换机器
 
 ## 根目录准入
 
-只有这些能留在根：`AGENTS.md`、`README.md`、`LICENSE`、`CONTRIBUTING*`、`.gitignore`、构建与依赖清单（`package.json`、`pyproject.toml`、`pom.xml`、`Makefile`、`Dockerfile` 等）。其它 Markdown 一律要有 `docs/` 归属。
+只有这些能留在根：
+
+- `AGENTS.md`、`CLAUDE.md` 等 agent 指令文件；
+- `README.md` **以及 `README.rst`／`README.adoc`／`README.txt`／无扩展名 `README`**——Python、Ruby、JVM 仓库常用这些；`check` 视为已有 README，`scaffold` 不再另建 `README.md`；
+- 翻译版根 README：`README-zh.md`、`README.zh-CN.md`、`README_ja.md`；
+- 社区健康文件：`LICENSE`、`CONTRIBUTING*`、`CODE_OF_CONDUCT`／`CODE-OF-CONDUCT`、`SECURITY`、`SUPPORT`、`GOVERNANCE`、`AUTHORS`、`CONTRIBUTORS`、`MAINTAINERS`、`NOTICE`、`COPYING`、`ACKNOWLEDGEMENTS`；
+- 发布元信息：`CHANGELOG`／`CHANGES`／`NEWS`／`HISTORY`／`RELEASES`／`INSTALL`／`UPGRADING`／`FAQ`；
+- `.gitignore`、构建与依赖清单（`package.json`、`pyproject.toml`、`pom.xml`、`Makefile`、`Dockerfile` 等）。
+
+其它 Markdown 一律要有 `docs/` 归属。`check` 只对其中的“真文档”报 `root-markdown`；`inventory` 给搬迁建议时先看文件名（`BENCHMARKS.md` → `docs/reference/`、`HOWTO.md` → `docs/guide/`），文件名没有线索才退回正文关键词，避免把 `COPYING.md` 判成 `docs/design/`。
 
 ## 迁移禁忌
 

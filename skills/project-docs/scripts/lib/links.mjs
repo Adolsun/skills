@@ -2,6 +2,11 @@ import { dirname, relative, resolve } from 'node:path'
 import { exists, readText, toPosix } from './common.mjs'
 
 const SKIP_PROTOCOL = /^[a-z][a-z0-9+.-]*:/i
+/** Bare host names in link targets (`youtube.com/...`) are external, not repo paths. */
+const BARE_HOST =
+  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.(?:com|org|net|io|dev|co|cn|app|ai|me|xyz|info|edu|gov|so|sh|ly|to|gg|tv|site|page)(?:[/?#]|$)/i
+/** `ENGLISH_VERSION_URL` style template placeholders expanded by the docs build. */
+const ENV_PLACEHOLDER = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/
 
 /**
  * Relative Markdown links and images outside fenced/inline code. Anchors,
@@ -23,8 +28,12 @@ export function markdownLinks(file, text) {
 
     const definition = /^\s{0,3}\[[^\]]+\]:\s*(<[^>]+>|\S+)/.exec(line)
     if (definition) {
-      const path = cleanTarget(definition[1])
-      if (path) links.push({ line: i + 1, raw: unwrap(definition[1]), path })
+      // Rustdoc intra-doc links (`[`T`]: crate::T`, `[x]: macro@crate::x`) are
+      // reference definitions for rustdoc, not file paths.
+      const rawTarget = unwrap(definition[1])
+      const intraDoc = !rawTarget.includes('/') && (rawTarget.includes('::') || rawTarget.includes('@'))
+      const path = intraDoc ? null : cleanTarget(definition[1])
+      if (path) links.push({ line: i + 1, raw: rawTarget, path })
     }
 
     const inline = /!?\[[^\]]*\]\(\s*(<[^>\n]*>|[^)\s]+)(?:\s+["'][^"']*["'])?\s*\)/g
@@ -47,7 +56,10 @@ function cleanTarget(raw) {
   if (!value) return null
   if (value.startsWith('#') || value.startsWith('//') || value.startsWith('/')) return null
   if (SKIP_PROTOCOL.test(value)) return null
-  if (value.includes('{{') || value.includes('${')) return null
+  if (value.includes('{{') || value.includes('${') || value.includes('{')) return null
+  if (/^\.{3,}$|^…+$/.test(value)) return null // an ellipsis used as "see the docs"
+  if (ENV_PLACEHOLDER.test(value)) return null
+  if (BARE_HOST.test(value)) return null
   const withoutQuery = value.split('#')[0].split('?')[0]
   if (!withoutQuery) return null
   try {

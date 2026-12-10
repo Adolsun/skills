@@ -8,6 +8,7 @@ import {
   isDir,
   isFile,
   iso,
+  isAbsolutePath,
   listEntries,
   listFiles,
   loadJson,
@@ -33,6 +34,7 @@ import {
   findSection,
   findSectionByHeading,
   insertSection,
+  isGeneratedDocMapSection,
   mergeIndex,
   NOTE_EXCLUDED,
   noteFiles,
@@ -58,10 +60,9 @@ import {
   nestedWorkflowDirs,
   projectRootMarkers,
   readGitignore,
+  rootReadme,
   trackedFiles,
 } from './lib/project.mjs'
-
-const SECTION_MARKER = '| 目录 | 放什么 | 不该放 |'
 
 const BOOLEAN_FLAGS = [
   'apply',
@@ -186,7 +187,15 @@ function checkCommand(project, args) {
             push(args.strict ? 'error' : 'warning', 'doc-map-missing-dir', `手写文档地图未列出目录：${missing.join('、')}`)
           }
         } else if (!sectionEqual(found.section.text, `## ${found.section.heading}\n\n${expected}`)) {
-          push(args.strict ? 'error' : 'warning', 'doc-map-drift', 'AGENTS.md 的文档地图与 docs/ 实际结构不一致')
+          if (isGeneratedDocMapSection(found.section.text) || args.section) {
+            push(args.strict ? 'error' : 'warning', 'doc-map-drift', 'AGENTS.md 的文档地图与 docs/ 实际结构不一致')
+          } else {
+            push(
+              'info',
+              'doc-map-handwritten',
+              `AGENTS.md 的“${found.section.heading}”一节看起来是手写的文档说明，不做逐字比对；要纳入管理就在该节放 ${DOC_MAP_MARKER}`,
+            )
+          }
         }
       }
     }
@@ -230,19 +239,38 @@ function checkCommand(project, args) {
       if (tracked === null) {
         push('info', 'no-git', '不是 git 仓库或 git 不可用，跳过 --tracked 检查')
       } else {
-        for (const file of tracked) {
-          if (!isTrackedAllowed(file)) push('error', 'tracked-leak', `文档仓不应跟踪：${file}`)
+        const leaks = tracked.filter((file) => !isTrackedAllowed(file))
+        if (leaks.length > 3) {
+          push(
+            'error',
+            'tracked-leak',
+            `文档仓不应跟踪 ${leaks.length} 个文件（例如 ${leaks.slice(0, 3).join('、')} …）；文档仓只跟踪 docs/ 与准入根文件`,
+          )
+        } else {
+          for (const file of leaks) push('error', 'tracked-leak', `文档仓不应跟踪：${file}`)
         }
       }
     }
   }
 
-  for (const dir of nestedWorkflowDirs(project.root, { skip: project.embedded.map((repo) => repo.name) })) {
-    push('error', 'nested-workflow', `非根目录的 workflow 永不触发：${relPosix(project.root, dir)}`)
+  const nestedWorkflows = nestedWorkflowDirs(project.root, { skip: project.embedded.map((repo) => repo.name) })
+  if (nestedWorkflows.length) {
+    const shown = nestedWorkflows.slice(0, 3).map((dir) => relPosix(project.root, dir)).join('、')
+    const suffix =
+      nestedWorkflows.length > 3
+        ? ` 等 ${nestedWorkflows.length} 处（测试夹具与拆分包源里很常见；拆分包在被 git split 出去后才会成为根 workflow）`
+        : ''
+    push(args.strict ? 'error' : 'warning', 'nested-workflow', `非根目录的 workflow 永不触发：${shown}${suffix}`)
   }
 
-  checkWorkflows(project, push)
-  if (!layout.skip.includes('deploy')) checkDeployDocs(project, push)
+  // Deploy checks are part of the adopted docs contract: they only make sense
+  // once docs/deploy/ exists (after scaffold) or for a docs repo with children.
+  const deployDocsPresent = isDir(join(project.root, 'docs', 'deploy'))
+  const deployChecks = project.type === 'docs-repo' || project.type === 'workspace' || deployDocsPresent
+  if (deployChecks) {
+    checkWorkflows(project, push)
+    if (!layout.skip.includes('deploy')) checkDeployDocs(project, push)
+  }
 
   const todo = join(project.root, 'docs', '.extract-todo.md')
   if (exists(todo)) {
@@ -292,7 +320,26 @@ function checkTimeline(project, args, push) {
   }
 }
 
-const LINK_SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'target', 'vendor', 'coverage', 'out', 'bin', 'obj', '.venv', 'venv', '__pycache__'])
+const LINK_SKIP_DIRS = new Set([
+  'node_modules',
+  'dist',
+  'build',
+  'target',
+  'vendor',
+  '_vendor',
+  'deps',
+  'third_party',
+  'third-party',
+  'external',
+  'bower_components',
+  'coverage',
+  'out',
+  'bin',
+  'obj',
+  '.venv',
+  'venv',
+  '__pycache__',
+])
 
 /**
  * Root Markdown, docs/ (minus archive), and every subdirectory README — the
@@ -346,18 +393,28 @@ function checkLinks(project, args, push) {
 
 function checkWorkflows(project, push) {
   const workspaces = []
-  if (isDir(join(project.root, '.github', 'workflows'))) workspaces.push({ label: '根仓库', dir: project.root })
+  if (isDir(join(project.root, '.github', 'workflows'))) workspaces.push({ label: basename(project.root), dir: project.root })
   for (const repo of project.embedded) workspaces.push({ label: repo.name, dir: repo.dir })
+  const manualRuns = []
 
   for (const workspace of workspaces) {
     for (const workflow of listWorkflows(workspace.dir)) {
       if (!isDeployWorkflow(workflow)) continue
-      if (!workflow.hasPush) {
-        push('warning', 'deploy-no-push', `${workspace.label}/${workflow.rel} 没有 push 触发`)
+      const at = workspace.dir === project.root ? workflow.rel : `${workspace.label}/${workflow.rel}`
+      const otherTriggers = workflow.triggers.filter((trigger) => trigger !== 'push')
+      if (!workflow.hasPush && otherTriggers.length === 0) {
+        push('warning', 'deploy-no-trigger', `${at} 看不出触发方式（没有 push / workflow_dispatch / release / schedule），检查 on: 是否写对`)
         continue
       }
+      if (!workflow.hasPush) {
+        // Manual / scheduled / release-triggered deploys are a valid strategy.
+        manualRuns.push({ at, triggers: otherTriggers.join('/') })
+        continue
+      }
+      // `paths` only filters branch pushes; a tag-only push ignores it.
+      if (workflow.hasTags && workflow.branches.length === 0) continue
       if (workflow.paths.length === 0) {
-        push('warning', 'deploy-no-paths', `${workspace.label}/${workflow.rel} 没有 on.push.paths：任何改动都会触发部署`)
+        push('warning', 'deploy-no-paths', `${at} 没有 on.push.paths：任何改动都会触发部署`)
         continue
       }
       for (const pattern of workflow.paths) {
@@ -365,9 +422,22 @@ function checkWorkflows(project, push) {
         const probe = pattern.replace(/\/+$/, '')
         if (!probe) continue
         if (!exists(join(workspace.dir, probe))) {
-          push('error', 'deploy-path-missing', `${workspace.label}/${workflow.rel} 的 paths 指向不存在的路径：${pattern}`)
+          push('error', 'deploy-path-missing', `${at} 的 paths 指向不存在的路径：${pattern}`)
         }
       }
+    }
+  }
+
+  if (manualRuns.length > 3) {
+    const examples = manualRuns.slice(0, 3).map((run) => run.at).join('、')
+    push(
+      'info',
+      'deploy-manual-trigger',
+      `${manualRuns.length} 个部署类 workflow 由手动/定时/release 触发，不随 push 自动部署（例如 ${examples} …）；确认是预期即可`,
+    )
+  } else {
+    for (const run of manualRuns) {
+      push('info', 'deploy-manual-trigger', `${run.at} 由 ${run.triggers} 触发，不随 push 自动部署；确认是预期即可`)
     }
   }
 }
@@ -386,10 +456,8 @@ function checkDeployDocs(project, push) {
   }
 
   const targets = []
-  if (isDir(join(project.root, '.github', 'workflows'))) {
-    for (const workflow of listWorkflows(project.root)) {
-      if (isDeployWorkflow(workflow)) targets.push({ label: '根仓库', name: workflow.name.replace(/\.ya?ml$/i, ''), dir: project.root })
-    }
+  for (const workflow of listWorkflows(project.root)) {
+    if (isDeployWorkflow(workflow)) targets.push({ label: basename(project.root), name: workflow.name.replace(/\.ya?ml$/i, ''), dir: project.root })
   }
   for (const repo of project.embedded) {
     for (const workflow of listWorkflows(repo.dir)) {
@@ -397,11 +465,24 @@ function checkDeployDocs(project, push) {
     }
   }
 
+  const missing = []
   for (const target of targets) {
     const byRepo = docStems.includes(target.label.toLowerCase())
     const byWorkflow = docStems.includes(target.name.toLowerCase())
     const mentioned = docText.includes(target.label.toLowerCase())
-    if (!byRepo && !byWorkflow && !mentioned) {
+    if (!byRepo && !byWorkflow && !mentioned) missing.push(target)
+  }
+  if (missing.length > 3) {
+    // Monorepos with dozens of deploy workflows should get one actionable item,
+    // not thirty near-identical warnings.
+    const examples = missing.slice(0, 3).map((target) => target.name).join('、')
+    push(
+      'warning',
+      'deploy-doc-missing',
+      `${missing.length} 个部署类 workflow 在 docs/deploy/ 没有对应文档（例如 ${examples} …）；逐个补 docs/deploy/<目标>.md，或在 .docs-layout.json 里 skip deploy`,
+    )
+  } else {
+    for (const target of missing) {
       push('warning', 'deploy-doc-missing', `${target.label} 有部署 workflow（${target.name}）但 docs/deploy/ 无对应文档`)
     }
   }
@@ -499,14 +580,22 @@ function scaffoldCommand(project, args) {
       next = insertSection(next, '文档地图', expected)
       notes.push('插入文档地图一节')
     } else {
-      const ours = found.section.text.includes(SECTION_MARKER)
+      const ours = isGeneratedDocMapSection(found.section.text)
       const marked = found.section.text.includes(DOC_MAP_MARKER)
       const identical = sectionEqual(found.section.text, `## ${found.section.heading}\n\n${expected}`)
       if (!identical && !ours && !marked && !args['force-section']) {
-        fail(`拒绝执行：AGENTS.md 的“${found.section.heading}”一节不是本技能生成的格式。确认要覆盖请加 --force-section。`)
-        return 2
-      }
-      if (!identical && marked && !args['force-section']) {
+        // A repo's own "Documentation" section is not ours to rewrite: leave
+        // AGENTS.md alone, still scaffold docs/, and let the user opt in.
+        if (args.section) {
+          fail(`拒绝执行：AGENTS.md 的“${found.section.heading}”一节不是本技能生成的格式。确认要覆盖请加 --force-section。`)
+          return 2
+        }
+        actions.push({
+          kind: 'skip',
+          path: agentsPath,
+          detail: `AGENTS.md 的“${found.section.heading}”一节是手写文档说明，跳过（要接管加 --force-section）`,
+        })
+      } else if (!identical && marked && !args['force-section']) {
         actions.push({ kind: 'skip', path: agentsPath, detail: `AGENTS.md 的“${found.section.heading}”带手写标记，跳过（--force-section 才覆盖）` })
       } else if (!identical) {
         next = replaceSectionBody(next, found.section, expected)
@@ -523,7 +612,7 @@ function scaffoldCommand(project, args) {
   }
 
   const readmePath = join(project.root, 'README.md')
-  if ((target === 'repo' || target === 'docs-repo' || target === 'repo-pending') && !exists(readmePath)) {
+  if ((target === 'repo' || target === 'docs-repo' || target === 'repo-pending') && !exists(readmePath) && !rootReadme(project.root)) {
     actions.push({ kind: 'write', path: readmePath, content: readmeTemplate(templateArgs), detail: 'README.md（骨架）' })
   }
 
@@ -570,7 +659,8 @@ function scaffoldCommand(project, args) {
 
 function printNewRepoHint(project) {
   const staged = ['AGENTS.md']
-  if (exists(join(project.root, 'README.md'))) staged.push('README.md')
+  const readme = rootReadme(project.root)
+  if (readme) staged.push(readme)
   if (exists(join(project.root, '.gitignore'))) staged.push('.gitignore')
   out('\n这是待建仓的新项目。建仓由你执行（技能不跑 git 写命令）：')
   out(`  cd ${project.root}`)
@@ -581,7 +671,7 @@ function printNewRepoHint(project) {
 }
 
 function printDocsRepoHint(project) {
-  const hasReadme = exists(join(project.root, 'README.md'))
+  const hasReadme = rootReadme(project.root)
   out('\n把这里变成文档仓（由你执行，技能不跑 git 写命令）：')
   out(`  cd ${project.root}`)
   out('  git init')
@@ -691,9 +781,19 @@ function inventoryCommand(project, args) {
 // ---------------------------------------------------------------------------
 
 function applyCommand(project, args) {
-  const planPath = args.plan ? resolve(String(args.plan)) : join(project.root, 'docs', '.migration-plan.json')
+  // `--plan docs/.migration-plan.json` is naturally read as "inside the project",
+  // but a path relative to the current directory must keep working too: try both.
+  let planCandidates
+  if (args.plan) {
+    const given = String(args.plan)
+    planCandidates = isAbsolutePath(given) ? [resolve(given)] : [resolve(given), resolve(project.root, given)]
+  } else {
+    planCandidates = [join(project.root, 'docs', '.migration-plan.json')]
+  }
+  const planPath = planCandidates.find((candidate) => exists(candidate)) ?? planCandidates[0]
   if (!exists(planPath)) {
     fail(`找不到计划文件：${planPath}`)
+    if (planCandidates.length > 1) for (const candidate of planCandidates.slice(1)) fail(`  也尝试过：${candidate}`)
     fail('先跑 inventory，把结论写成 plan 再执行。')
     return 2
   }

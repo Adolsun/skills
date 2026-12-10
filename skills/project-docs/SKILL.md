@@ -97,6 +97,8 @@ node <技能目录>/scripts/project-docs.mjs check <项目目录>
 
 带标记时，`check` 只校验布局里的目录都出现在这一节（缺的报 `doc-map-missing-dir`），不再逐字比较；`scaffold` 跳过这一节，除非 `--force-section`。没有标记时维持严格比较。目录名写成 `guide/`、`docs/guide` 或 `` `guide` `` 才算覆盖，裸词不算。
 
+已有 `AGENTS.md` 里可能本来就有一节自己的 “Documentation”／“Docs”（不是本技能生成的表）。这种节按手写内容处理：`check` 报 `info doc-map-handwritten` 而不是 drift，`scaffold` 照常建 `docs/` 但不改 `AGENTS.md`；要接管时显式加 `--force-section`。这样接手成熟仓库时不会因为一节同名文档而整条 `scaffold` 被拒绝。
+
 ## 时间线
 
 时间线是**视图**，不是第四个真源：事实写在各自的 note 里，`index` 从 frontmatter 派生 `docs/notes/timeline.md`，不手改。
@@ -113,6 +115,10 @@ phase: 2-接入               # 可选，阶段标识
 阶段本身写 `docs/notes/phases.md`（手写、很短）：`## 1 · 骨架（2026-11-20 → 2026-12-01）` + 目标/产出/结束标志。
 
 时间线只记**判断与结论**，代码怎么变归 `git log`，不要把提交流水抄进文档。`check` 会报缺 `date`、日期格式错、时间线与 note 不一致。
+
+## 部署校验的范围
+
+部署类校验（workflow 触发方式、`on.push.paths`、`docs/deploy/` 覆盖）只在**已采纳骨架**时执行：`docs-repo`／`workspace`，或仓库里已经有 `docs/deploy/`。普通仓库先跑 `scaffold`，之后才会看到这类提示；手动/定时/release 触发的部署只报 `info`。根目录 README 不区分 `README.md` 与 `README.rst`／`.adoc`／`.txt`／无扩展名，已有任意一种就不算缺 README，也不会再建一个 `README.md`。
 
 ## 五种根
 

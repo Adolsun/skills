@@ -13,7 +13,7 @@ npx skills add Adolsun/skills -g -y
 
 # 更新 / 锁版本
 npx skills update project-docs
-npx skills add Adolsun/skills@v1.4.1 --skill project-docs -g -y
+npx skills add Adolsun/skills@v1.5.0 --skill project-docs -g -y
 ```
 
 也可以手动克隆：
@@ -97,7 +97,7 @@ node scripts/project-docs.mjs index  <项目目录> --apply
 
 ## 体检与布局
 
-`check` 除结构与时间线外，还校验根目录、`docs/` 与各子目录 `README.md` 的相对链接和图片（外链、锚点、代码块、`docs/archive/` 除外；`--links-all` 扫全部 Markdown）；`--strict` 把漂移、缺日期、坏链接升为 error。要搬文件时用 `inventory` + `apply`：`apply` 会列出受影响的引用，`--apply` 时写 `docs/.migration-refs.json`，并生成 `.undo.ps1` 与 `.undo.sh`。计划在 dry-run 阶段就会拒绝目录、重复 `from`、缺 `to` 的 `copy`。它不修改链接，也不跑 git。
+`check` 除结构与时间线外，还校验根目录、`docs/` 与各子目录 `README.md` 的相对链接和图片（外链、锚点、代码块、`docs/archive/`、`vendor`/`deps`/`_vendor` 等 vendored 树除外；模板占位符、`...` 省略号、漏写协议的裸域名、Rust 文档引用定义也不算坏链；`--links-all` 扫全部 Markdown）；`--strict` 把漂移、缺日期、坏链接、嵌套 workflow 升为 error。部署类校验（触发方式、`on.push.paths`、`docs/deploy/` 覆盖）只在已采纳骨架（有 `docs/deploy/`）或 `docs-repo`／`workspace` 时执行，手动/定时/release 触发的部署只报 `info`。已有 `README.rst`／`README.adoc` 等变体也算有 README，不会再建一个 `README.md`；`AGENTS.md` 里自带的 “Documentation” 一节按手写内容处理，`check` 报 `info`，`scaffold` 不覆盖它。要搬文件时用 `inventory` + `apply`：`apply` 会列出受影响的引用，`--apply` 时写 `docs/.migration-refs.json`，并生成 `.undo.ps1` 与 `.undo.sh`。计划在 dry-run 阶段就会拒绝目录、重复 `from`、缺 `to` 的 `copy`。它不修改链接，也不跑 git。
 
 已有仓库不想改目录名时，写 `docs/.docs-layout.json`：
 

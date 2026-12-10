@@ -59,6 +59,18 @@ const MARKER_FILES = [
 
 const MARKER_PATTERNS = [/\.csproj$/i, /\.sln$/i]
 
+/**
+ * Root README in any of its common spellings. Python, Ruby and JVM projects
+ * commonly ship README.rst / README.adoc / README.txt instead of README.md,
+ * and a missing README.md must not be reported (nor a second README created).
+ */
+export function rootReadme(root) {
+  for (const entry of listEntries(root)) {
+    if (entry.isFile() && /^readme(\.[a-z0-9]+)?$/i.test(entry.name)) return entry.name
+  }
+  return null
+}
+
 /** Build/tooling files that imply a real project rather than a scratch directory. */
 export function detectProjectMarkers(root) {
   if (!isDir(root)) return []
@@ -180,64 +192,105 @@ function stripQuotes(value) {
   return value.replace(/^['"]|['"]$/g, '')
 }
 
-/** Minimal workflow parser: enough for trigger/paths checks, never a YAML reimplementation. */
+const TRIGGER_KEYS = new Set([
+  'push',
+  'pull_request',
+  'pull_request_target',
+  'workflow_dispatch',
+  'workflow_call',
+  'workflow_run',
+  'repository_dispatch',
+  'release',
+  'schedule',
+])
+
+/**
+ * Minimal workflow parser: enough for trigger/paths checks, never a YAML
+ * reimplementation. Only the `on:` block is inspected, so a job or step named
+ * `push:` cannot be mistaken for a trigger.
+ */
 export function parseWorkflow(text) {
   const lines = text.split('\n')
   let name = null
-  let hasPush = false
-  let hasWorkflowDispatch = false
+  const triggers = new Set()
   const branches = []
   const paths = []
+  let hasTags = false
 
+  const readList = (from, indent) => {
+    const items = []
+    for (let j = from + 1; j < lines.length; j++) {
+      const next = lines[j]
+      if (!next.trim()) continue
+      const nextIndent = next.length - next.trimStart().length
+      if (nextIndent <= indent) break
+      const item = /^\s*-\s*['"]?([^'"#]+?)['"]?\s*(?:#.*)?$/.exec(next)
+      if (item) items.push(item[1].trim())
+    }
+    return items
+  }
+
+  let onIndent = -1
+  let onDone = false
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]
-    const nameMatch = /^name:\s*(.+)$/.exec(line)
-    if (nameMatch && name === null) name = stripQuotes(nameMatch[1].replace(/\s+#.*$/, '').trim())
+    const stripped = lines[i].replace(/\s+#.*$/, '')
+    const nameMatch = /^name:\s*(.+)$/.exec(stripped)
+    if (nameMatch && name === null) name = stripQuotes(nameMatch[1].trim())
 
-    const onInline = /^on:\s*\[(.+)\]/.exec(line)
-    if (onInline) {
-      const items = onInline[1].split(',').map((item) => item.trim())
-      if (items.includes('push')) hasPush = true
-      if (items.includes('workflow_dispatch')) hasWorkflowDispatch = true
+    const indent = stripped.length - stripped.trimStart().length
+    if (onDone) continue
+    const onMatch = /^\s*["']?on["']?\s*:\s*(.*)$/.exec(stripped)
+    if (onMatch) {
+      onIndent = indent
+      const rest = onMatch[1].trim()
+      if (rest.startsWith('[')) {
+        for (const item of rest.replace(/^\[|\].*$/g, '').split(',')) {
+          const key = stripQuotes(item.trim())
+          if (key) triggers.add(key.split(':')[0].trim())
+        }
+      } else if (rest) {
+        triggers.add(rest.split(':')[0].trim())
+      }
+      continue
     }
-    if (/^\s*push:\s*$/.test(line)) hasPush = true
-    if (/^\s*workflow_dispatch:\s*$/.test(line)) hasWorkflowDispatch = true
+    if (onIndent === -1) continue
+    if (stripped.trim() && indent <= onIndent) {
+      onDone = true // end of the `on:` block; keep scanning for `name:`
+      continue
+    }
 
-    const pathsInline = /^(\s*)paths:\s*\[(.+)\]/.exec(line)
-    if (pathsInline) {
-      for (const item of pathsInline[2].split(',')) paths.push(stripQuotes(item.trim()))
+    const keyMatch = /^\s+([A-Za-z_][\w-]*)\s*:\s*(.*)$/.exec(stripped)
+    if (!keyMatch) continue
+    const key = keyMatch[1]
+    const inline = keyMatch[2].trim()
+    if (TRIGGER_KEYS.has(key)) {
+      triggers.add(key)
+      continue
     }
-    const pathsBlock = /^(\s*)paths:\s*$/.exec(line)
-    if (pathsBlock) {
-      const indent = pathsBlock[1].length
-      for (let j = i + 1; j < lines.length; j++) {
-        const next = lines[j]
-        if (!next.trim()) continue
-        const nextIndent = next.length - next.trimStart().length
-        if (nextIndent <= indent) break
-        const item = /^\s*-\s*['"]?([^'"#]+?)['"]?\s*(?:#.*)?$/.exec(next)
-        if (item) paths.push(item[1].trim())
-      }
-    }
-    const branchesInline = /^(\s*)branches:\s*\[(.+)\]/.exec(line)
-    if (branchesInline) {
-      for (const item of branchesInline[2].split(',')) branches.push(stripQuotes(item.trim()))
-    }
-    const branchesBlock = /^(\s*)branches:\s*$/.exec(line)
-    if (branchesBlock) {
-      const indent = branchesBlock[1].length
-      for (let j = i + 1; j < lines.length; j++) {
-        const next = lines[j]
-        if (!next.trim()) continue
-        const nextIndent = next.length - next.trimStart().length
-        if (nextIndent <= indent) break
-        const item = /^\s*-\s*['"]?([^'"#]+?)['"]?\s*(?:#.*)?$/.exec(next)
-        if (item) branches.push(item[1].trim())
-      }
+    if (key === 'tags') hasTags = true
+    else if (key === 'branches') {
+      if (inline.startsWith('[')) for (const item of inline.replace(/^\[|\].*$/g, '').split(',')) branches.push(stripQuotes(item.trim()))
+      else branches.push(...readList(i, indent))
+    } else if (key === 'paths') {
+      if (inline.startsWith('[')) for (const item of inline.replace(/^\[|\].*$/g, '').split(',')) paths.push(stripQuotes(item.trim()))
+      else paths.push(...readList(i, indent))
     }
   }
 
-  return { name, hasPush, hasWorkflowDispatch, branches, paths }
+  return {
+    name,
+    triggers: [...triggers],
+    hasPush: triggers.has('push'),
+    hasWorkflowDispatch: triggers.has('workflow_dispatch'),
+    hasRelease: triggers.has('release'),
+    hasSchedule: triggers.has('schedule'),
+    hasWorkflowCall: triggers.has('workflow_call'),
+    hasRepositoryDispatch: triggers.has('repository_dispatch'),
+    hasWorkflowRun: triggers.has('workflow_run'),
+    hasTags,
+    branches,
+    paths,
+  }
 }
 
 export function listWorkflows(dir) {
@@ -256,9 +309,45 @@ export function listWorkflows(dir) {
     })
 }
 
+/**
+ * A deploy/publish workflow, not every workflow whose name contains "release":
+ * release-please, branch creation, release notes and marketing jobs are release
+ * automation, not deployments. Names that start with "Release" (release
+ * candidate, release artifacts) still count.
+ */
 export function isDeployWorkflow(workflow) {
-  return /deploy|release|上线|发布/i.test(workflow.name ?? '')
+  const name = (workflow.name ?? '').trim()
+  if (!name) return false
+  if (/^(release|deploy|publish|ship|上线|发布)/i.test(name)) return true
+  return /(^|[\s_\-/])(deploy|publish|ship)(s)?([\s_\-/]|$)/i.test(name)
 }
+
+/** Trees that are never the repository's own CI: vendored code, test fixtures, samples. */
+const NESTED_WORKFLOW_SKIP = new Set([
+  'vendor',
+  'deps',
+  'third_party',
+  'third-party',
+  'external',
+  '_vendor',
+  'bower_components',
+  'test',
+  'tests',
+  '__tests__',
+  'spec',
+  'specs',
+  'unit-tests',
+  'unittests',
+  'testdata',
+  'fixtures',
+  '__fixtures__',
+  'examples',
+  'samples',
+  'demo',
+  'demos',
+  'docs',
+  'node_modules',
+])
 
 /**
  * Every `.github/workflows` directory below the root that would never trigger,
@@ -271,7 +360,7 @@ export function nestedWorkflowDirs(root, { skip = [], maxDepth = 3 } = {}) {
     if (depth > maxDepth) return
     for (const entry of listEntries(dir)) {
       if (!entry.isDirectory()) continue
-      if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === 'docs') continue
+      if (entry.name === '.git' || NESTED_WORKFLOW_SKIP.has(entry.name)) continue
       if (depth === 0 && skipped.has(entry.name)) continue
       const child = join(dir, entry.name)
       if (entry.name === '.github') {
@@ -290,7 +379,7 @@ export function projectRootMarkers(root) {
   return {
     hasDocs: isDir(join(root, 'docs')),
     hasAgents: existsSync(join(root, 'AGENTS.md')),
-    hasReadme: existsSync(join(root, 'README.md')),
+    hasReadme: rootReadme(root) !== null,
     hasGitignore: existsSync(join(root, '.gitignore')),
   }
 }

@@ -257,7 +257,25 @@ function timelineLink(rel) {
   return rel.startsWith('notes/') ? rel.slice('notes/'.length) : rel
 }
 
-export const ROOT_ALLOWED_MD = new Set(['agents.md', 'readme.md', 'contributing.md', 'license.md', 'changelog.md', 'security.md', 'code_of_conduct.md'])
+/**
+ * Community/agent/meta Markdown that conventionally lives at the repository
+ * root. These are not "extra docs to relocate": GitHub community-health files,
+ * release and legal metadata, translated READMEs (`README-zh.md`, `README.zh-CN.md`)
+ * and agent instruction files (`AGENTS.md`, `CLAUDE.md`).
+ */
+export const ROOT_KEEP_NAME =
+  /^(agents?|readme|licen[cs]es?|copying|copyright|notice|authors?|contributors?|maintainers?|acknowledg(?:e)?ments?|cla|trademarks?|patents?|changelog|changes|news|history|releases?|contributing|code[-_]of[-_]conduct|security|support|governance|upgrading|install|faq|claude|gemini|copilot|pull[-_]request[-_]template|issue[-_]template)(?:[-_.].*)?$/i
+
+export const ROOT_ALLOWED_MD = new Set([
+  'agents.md',
+  'readme.md',
+  'contributing.md',
+  'license.md',
+  'changelog.md',
+  'security.md',
+  'code_of_conduct.md',
+  'claude.md',
+])
 
 export const SECTION_NAMES = ['文档地图', '目录结构', '文档结构', '项目结构', 'documentation', 'docs', 'structure']
 
@@ -269,6 +287,18 @@ const SECTION_HEADING = '文档地图'
  * generated table; `scaffold` leaves it alone unless --force-section is given.
  */
 export const DOC_MAP_MARKER = '<!-- project-docs:doc-map -->'
+
+/** The one table header `scaffold` writes; its presence marks a machine-managed map. */
+export const DOC_MAP_TABLE_HEADER = '| 目录 | 放什么 | 不该放 |'
+
+/**
+ * A section is machine-managed when it carries the generated table header. A
+ * repo's own "Documentation" section (Rails, tldraw have one in AGENTS.md) must
+ * not be compared against the generated map or overwritten as drift.
+ */
+export function isGeneratedDocMapSection(sectionText) {
+  return String(sectionText).includes(DOC_MAP_TABLE_HEADER)
+}
 
 /** Directory names from the resolved layout that the (hand-written) section never mentions. */
 export function docMapMissingEntries(sectionText, root) {
@@ -639,11 +669,31 @@ const KEYWORDS = {
   notes: /复盘|分析|进展|日报|周报|决策记录|调查|记录|postmortem|memo|note|retro/i,
 }
 
-const ROOT_KEEP = /^(agents|readme|license|contributing|changelog|security|code_of_conduct)(\.|$)/i
 const LEAVE_EXT = /\.(xlsx|xls|csv|pdf|png|jpe?g|gif|svg|zip|7z|rar|docx?|pptx?|py|sh|ps1|bat|exe|dll|json|ya?ml)$/i
 /** Phase/milestone snapshots and dated reports are records, not design docs. */
 const SNAPSHOT_NAME = /^(?:phase|stage|milestone|sprint|迭代|阶段|里程碑)[\s._-]*\d+/i
 const DATED_NAME = /(?:^|[\s._-])(?:19|20)\d{2}[-_.]?(?:0[1-9]|1[0-2])[-_.]?(?:0[1-9]|[12]\d|3[01])(?:[\s._-]|$)/
+
+/**
+ * File names are a stronger signal than prose keyword counts: a license text
+ * mentions "GPL" not "design", and CHANGES.md reads like release notes. Name
+ * hints run before content scoring so suggestions stay predictable.
+ */
+const NAME_HINTS = [
+  [/(bench|benchmark|performance|metric)/i, 'reference'],
+  [/(design|architecture|adr|rfc|proposal)/i, 'design'],
+  [/(deploy|release|install|setup|build|upgrading)/i, 'deploy'],
+  [/(guide|tutorial|how-?to|manual|usage|quick-?start|faq|handbook|onboarding)/i, 'guide'],
+  [/(reference|api|schema|dictionary)/i, 'reference'],
+  [/(convention|style|format|lint|commit|review|policy|governance)/i, 'conventions'],
+  [/(note|todo|plan|status|progress|roadmap|backlog|retro)/i, 'notes'],
+]
+
+function nameHint(name) {
+  const stem = name.replace(/\.md$/i, '')
+  for (const [pattern, dir] of NAME_HINTS) if (pattern.test(stem)) return dir
+  return null
+}
 
 /** Which docs/ directory best fits this text? Used for memory extraction hints. */
 export function suggestDir(text) {
@@ -671,7 +721,7 @@ export function classify(root, absolutePath) {
   if (LEAVE_EXT.test(name)) return { action: 'leave', reason: '二进制/数据/脚本' }
 
   const inRoot = !rel.includes('/')
-  if (inRoot && ROOT_KEEP.test(name)) return { action: 'keep-root', reason: '根目录准入文件' }
+  if (inRoot && ROOT_KEEP_NAME.test(name)) return { action: 'keep-root', reason: '根目录准入文件（社区/元信息）' }
   if (!name.endsWith('.md')) return { action: 'leave', reason: '非 Markdown' }
   if (SNAPSHOT_NAME.test(name) || DATED_NAME.test(name)) {
     if (SNAPSHOT_NAME.test(name)) {
@@ -691,16 +741,18 @@ export function classify(root, absolutePath) {
   }
 
   const text = readText(absolutePath) ?? ''
-  const dir = suggestDir(`${name}\n${text}`)
+  const hint = nameHint(name)
+  const dir = hint ?? suggestDir(`${name}\n${text}`)
   const sample = `${name}\n${text.slice(0, 4000)}`
   const regex = KEYWORDS[dir]
   const hits = regex ? (sample.match(new RegExp(regex.source, 'gi')) ?? []).length : 0
-  if (hits === 0) return { action: 'needs-review', reason: '没有命中任何类型关键词', confidence: 0.2 }
+  if (hits === 0 && !hint) return { action: 'needs-review', reason: '没有命中任何类型关键词', confidence: 0.2 }
   const slot = resolveDocDirs(root).entries.find((entry) => entry.role === dir || entry.name === dir)
   if (!slot) return { action: 'needs-review', reason: `${dir} 在 .docs-layout.json 中被跳过`, confidence: 0.4 }
-  const confidence = hits >= 2 ? 0.8 : 0.6
+  const confidence = hint ? 0.7 : hits >= 2 ? 0.8 : 0.6
   const target = `docs/${slot.name}/${name}`
-  return { action: `move:${target}`, target, reason: `命中 ${hits} 个 ${dir} 关键词`, confidence }
+  const reason = hint ? `文件名指向 ${dir}` : `命中 ${hits} 个 ${dir} 关键词`
+  return { action: `move:${target}`, target, reason, confidence }
 }
 
 function isFileish(file) {
